@@ -1,0 +1,66 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Table Gérant / Boutique
+model Shop {
+  id        String    @id @default(uuid())
+  name      String
+  whatsapp  String?
+  message   String?
+  currency  String    @default("XOF")
+  products  Product[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+// Table Produits
+model Product {
+  id          String     @id @default(uuid())
+  name        String
+  description String?
+  price       Float
+  stock       Int        @default(0)
+  image_url   String?
+  shopId      String
+  shop        Shop       @relation(fields: [shopId], references: [id])
+  movements   Movement[]
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+}
+
+// Table Historique / Mouvements de stock
+model Movement {
+  id        String   @id @default(uuid())
+  type      String   // "IN" ou "OUT"
+  quantity  Int
+  reason    String?
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  createdAt DateTime @default(now())
+}
+
+// --- NOUVELLE TABLE : Utilisateurs (Gérants & Caissiers) ---
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String   // Mot de passe haché pour la sécurité
+  name      String?
+  role      String   @default("caissier") // "admin" ou "caissier"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// À ajouter à la fin de prisma/schema.prisma
+
+model Sale {
+  id        String   @id @default(cuid())
+  total     Float
+  items     Json     // On va stocker le résumé du panier ici au format texte (JSON)
+  createdAt DateTime @default(now())
+}
