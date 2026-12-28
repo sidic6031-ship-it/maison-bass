@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
-import { ExternalLink, PackagePlus, ShoppingCart } from 'lucide-react'
+import { ExternalLink, PackagePlus, ShoppingCart, Smartphone, Truck } from 'lucide-react'
 import { AppShell } from '@/components/app-shell'
 import { KpiCards } from '@/components/dashboard/kpi-cards'
 import { SalesChart, type SalesDay } from '@/components/dashboard/sales-chart'
@@ -10,7 +10,10 @@ import { TopProducts } from '@/components/dashboard/top-products'
 import { StockAlerts } from '@/components/dashboard/stock-alerts'
 import { RecentSales } from '@/components/dashboard/recent-sales'
 import { DbOfflineBanner } from '@/components/db-offline-banner'
-import { LOW_STOCK_THRESHOLD } from '@/lib/data'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { formatPrice, LOW_STOCK_THRESHOLD } from '@/lib/data'
+import { useCurrency } from '@/components/currency-context'
 
 type TimeFilter = 'today' | 'week' | 'month' | 'year' | 'all'
 
@@ -18,10 +21,16 @@ interface SaleRecord {
   id: string
   date: string
   total: number
+  costTotal: number | null
+  paymentMethod: string
+  source: 'POS' | 'ONLINE'
   items: Array<{
+    id?: string
     name?: string
     category?: string
+    variant?: string | null
     price?: number
+    purchasePrice?: number | null
     qty?: number
     quantity?: number
   }>
@@ -31,7 +40,9 @@ interface ProductRecord {
   id: string
   name: string
   description: string | null
+  category: string
   price: number
+  purchasePrice: number | null
   stock: number
 }
 
@@ -46,12 +57,17 @@ const FILTER_OPTIONS: Array<{ id: TimeFilter; label: string; chartSubtitle: stri
 export default function DashboardClient({
   initialSales,
   initialProducts,
+  pendingOrdersCount = 0,
+  isAdmin = false,
   dbOffline = false,
 }: {
   initialSales: SaleRecord[]
   initialProducts: ProductRecord[]
+  pendingOrdersCount?: number
+  isAdmin?: boolean
   dbOffline?: boolean
 }) {
+  const { currency } = useCurrency()
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('all')
 
   const dashboardData = useMemo(() => {
@@ -65,6 +81,13 @@ export default function DashboardClient({
 
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
     const startOfYear = new Date(now.getFullYear(), 0, 1)
+
+    const productCostMap = new Map<string, number>()
+    for (const p of initialProducts) {
+      if (p.purchasePrice != null) {
+        productCostMap.set(p.id, p.purchasePrice)
+      }
+    }
 
     // 1. Filtrer les ventes selon la période
     const filteredSales = initialSales.filter((sale) => {
@@ -84,36 +107,87 @@ export default function DashboardClient({
       }
     })
 
-    // 2. KPI financiers et volume réel
+    // 2. KPI financiers, marge réelle (admin uniquement) et ventilation paiements
     const revenue = filteredSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0)
     const salesCount = filteredSales.length
 
+    let totalCost = 0
+    let costedRevenue = 0
     let itemsSoldCount = 0
+
+    const paymentBreakdownMap = new Map<string, { method: string; total: number; count: number }>()
+    const channelTotals = { POS: 0, ONLINE: 0 }
     const productSalesMap: Record<
       string,
       { name: string; category: string; sold: number; revenue: number }
     > = {}
 
     for (const sale of filteredSales) {
-      if (!Array.isArray(sale.items)) continue
-      for (const item of sale.items) {
-        const qty = Number(item.quantity ?? item.qty ?? 0)
-        const price = Number(item.price ?? 0)
-        const itemName = item.name || 'Article'
-        itemsSoldCount += qty
+      const method = sale.paymentMethod || 'Espèces'
+      const prevMethod = paymentBreakdownMap.get(method) || { method, total: 0, count: 0 }
+      prevMethod.total += Number(sale.total || 0)
+      prevMethod.count += 1
+      paymentBreakdownMap.set(method, prevMethod)
 
-        if (!productSalesMap[itemName]) {
-          productSalesMap[itemName] = {
-            name: itemName,
-            category: item.category || 'Boutique',
-            sold: 0,
-            revenue: 0,
+      if (sale.source === 'ONLINE') channelTotals.ONLINE += Number(sale.total || 0)
+      else channelTotals.POS += Number(sale.total || 0)
+
+      let saleCost = 0
+      let saleHasCost = false
+
+      if (isAdmin && sale.costTotal != null) {
+        saleCost = sale.costTotal
+        saleHasCost = true
+      }
+
+      if (Array.isArray(sale.items)) {
+        for (const item of sale.items) {
+          const qty = Number(item.quantity ?? item.qty ?? 0)
+          const price = Number(item.price ?? 0)
+          const itemName = item.name || 'Article'
+          itemsSoldCount += qty
+
+          if (isAdmin && sale.costTotal == null) {
+            const unitCost =
+              item.purchasePrice != null
+                ? item.purchasePrice
+                : item.id
+                  ? productCostMap.get(item.id)
+                  : undefined
+            if (unitCost != null) {
+              saleCost += unitCost * qty
+              saleHasCost = true
+            }
           }
+
+          if (!productSalesMap[itemName]) {
+            productSalesMap[itemName] = {
+              name: itemName,
+              category: item.category || 'Boutique',
+              sold: 0,
+              revenue: 0,
+            }
+          }
+          productSalesMap[itemName].sold += qty
+          productSalesMap[itemName].revenue += price * qty
         }
-        productSalesMap[itemName].sold += qty
-        productSalesMap[itemName].revenue += price * qty
+      }
+
+      if (isAdmin && saleHasCost) {
+        totalCost += saleCost
+        costedRevenue += Number(sale.total || 0)
       }
     }
+
+    const netMargin = isAdmin && costedRevenue > 0 ? costedRevenue - totalCost : null
+    const marginPercent =
+      netMargin !== null && costedRevenue > 0
+        ? Math.round((netMargin / costedRevenue) * 100)
+        : null
+
+    const paymentBreakdown = Array.from(paymentBreakdownMap.values()).sort(
+      (a, b) => b.total - a.total
+    )
 
     const topProductsData = Object.values(productSalesMap)
       .sort((a, b) => b.sold - a.sold)
@@ -160,9 +234,9 @@ export default function DashboardClient({
         const dayOfMonth = new Date(sale.date).getDate()
         if (monthMap[dayOfMonth] !== undefined) monthMap[dayOfMonth] += sale.total
       }
-      chartData = Object.keys(monthMap).map((day) => ({
-        day: `${day}`,
-        ventes: monthMap[Number(day)],
+      chartData = Object.keys(monthMap).map((dayNum) => ({
+        day: `${dayNum}`,
+        ventes: monthMap[Number(dayNum)],
       }))
     } else if (timeFilter === 'year') {
       const monthsMap: Record<string, number> = {}
@@ -179,7 +253,6 @@ export default function DashboardClient({
       }
       chartData = Object.keys(monthsMap).map((m) => ({ day: m, ventes: monthsMap[m] }))
     } else {
-      // Vue globale : agrégation chronologique par mois
       const monthlyTotals = new Map<string, number>()
       const ordered = [...filteredSales].sort(
         (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
@@ -192,8 +265,8 @@ export default function DashboardClient({
         const formatted = label.charAt(0).toUpperCase() + label.slice(1)
         monthlyTotals.set(formatted, (monthlyTotals.get(formatted) ?? 0) + sale.total)
       }
-      chartData = Array.from(monthlyTotals.entries()).map(([day, ventes]) => ({
-        day,
+      chartData = Array.from(monthlyTotals.entries()).map(([dayLabel, ventes]) => ({
+        day: dayLabel,
         ventes,
       }))
     }
@@ -205,11 +278,15 @@ export default function DashboardClient({
       outOfStockCount,
       lowStockCount,
       inventoryValue,
+      netMargin,
+      marginPercent,
+      paymentBreakdown,
+      channelTotals,
       topProductsData,
       chartData,
       filteredSales,
     }
-  }, [initialSales, initialProducts, timeFilter])
+  }, [initialSales, initialProducts, timeFilter, isAdmin])
 
   const activeFilterMeta = FILTER_OPTIONS.find((f) => f.id === timeFilter) ?? FILTER_OPTIONS[0]
 
@@ -242,17 +319,36 @@ export default function DashboardClient({
   return (
     <AppShell
       title="Tableau de bord"
-      subtitle="Pilotage en temps réel des ventes et des stocks"
+      subtitle="Pilotage en temps réel des ventes, marges et stocks"
       actions={headerActions}
     >
       {dbOffline ? <DbOfflineBanner /> : null}
       <div className="flex flex-col gap-6">
+        {/* Bandeau alerte commandes en ligne en attente */}
+        {pendingOrdersCount > 0 ? (
+          <Link
+            href="/historique"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm transition-colors hover:bg-amber-500/15"
+          >
+            <div className="flex items-center gap-2.5">
+              <Truck className="size-4.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span className="font-medium text-foreground">
+                <strong className="text-amber-700 dark:text-amber-300">
+                  {pendingOrdersCount} commande{pendingOrdersCount > 1 ? 's' : ''} en ligne
+                </strong>{' '}
+                en attente de confirmation / encaissement WhatsApp
+              </span>
+            </div>
+            <Badge className="bg-amber-500 text-white">Traiter dans Historique →</Badge>
+          </Link>
+        ) : null}
+
         {/* Barre de filtres + actions rapides mobiles */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div
             role="tablist"
             aria-label="Période d'analyse"
-            className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-muted/60 p-1 w-fit"
+            className="flex w-fit flex-wrap items-center gap-1 rounded-xl border border-border bg-muted/60 p-1"
           >
             {FILTER_OPTIONS.map((tab) => {
               const active = timeFilter === tab.id
@@ -293,7 +389,7 @@ export default function DashboardClient({
           </div>
         </div>
 
-        {/* Zone 1 : Synthèse & 4 KPIs */}
+        {/* Zone 1 : Synthèse & 4 KPIs (marge affichée uniquement pour l'admin) */}
         <KpiCards
           revenue={dashboardData.revenue}
           salesCount={dashboardData.salesCount}
@@ -303,7 +399,48 @@ export default function DashboardClient({
           inventoryValue={dashboardData.inventoryValue}
           totalProductsCount={initialProducts.length}
           periodLabel={activeFilterMeta.label}
+          isAdmin={isAdmin}
+          netMargin={dashboardData.netMargin}
+          marginPercent={dashboardData.marginPercent}
         />
+
+        {/* Répartition par mode de paiement et canal (si ventes présentes) */}
+        {dashboardData.paymentBreakdown.length > 0 ? (
+          <Card className="border-border">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Smartphone className="size-4 text-primary" aria-hidden="true" />
+                    Encaissements par mode de règlement
+                  </CardTitle>
+                  <CardDescription>
+                    Caisse POS : {formatPrice(dashboardData.channelTotals.POS, currency)} •
+                    Boutique en ligne : {formatPrice(dashboardData.channelTotals.ONLINE, currency)}
+                  </CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                {dashboardData.paymentBreakdown.map((entry) => (
+                  <div
+                    key={entry.method}
+                    className="rounded-xl border border-border/80 bg-muted/30 p-3"
+                  >
+                    <p className="text-xs font-medium text-muted-foreground">{entry.method}</p>
+                    <p className="mt-1 text-base font-bold text-foreground tabular-nums">
+                      {formatPrice(entry.total, currency)}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {entry.count} ticket{entry.count > 1 ? 's' : ''}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        ) : null}
 
         {/* Zone 2 : Courbe des ventes + Alertes de stock */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

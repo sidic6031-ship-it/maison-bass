@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { ArrowRight, Sparkles } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { useCurrency } from '@/components/currency-context'
-import { formatPrice, LOW_STOCK_THRESHOLD, products } from '@/lib/data'
+import { formatPrice, LOW_STOCK_THRESHOLD, products as fallbackProducts, type Product } from '@/lib/data'
 
 const FILTER_TABS = [
   { id: 'Tous', label: 'Tout voir' },
@@ -21,19 +21,26 @@ type FilterTab = (typeof FILTER_TABS)[number]['id']
  * Vitrine interactive des pièces phares sur la page d'accueil,
  * avec filtrage par univers et conversion dynamique MRU / FCFA.
  */
-export function FeaturedCollection() {
+export function FeaturedCollection({
+  initialProducts,
+}: {
+  initialProducts?: Product[]
+}) {
   const { currency } = useCurrency()
   const [activeTab, setActiveTab] = useState<FilterTab>('Tous')
 
+  const sourceProducts =
+    initialProducts && initialProducts.length > 0 ? initialProducts : fallbackProducts
+
   const displayedProducts = useMemo(() => {
-    if (activeTab === 'Tous') return products
+    if (activeTab === 'Tous') return sourceProducts.slice(0, 6)
     if (activeTab === 'Mode') {
-      return products.filter((p) =>
-        ['Robes', 'T-shirts', 'Chaussures', 'Accessoires'].includes(p.category)
+      return sourceProducts.filter((p) =>
+        ['Robes', 'T-shirts', 'Chaussures', 'Accessoires', 'Mode'].includes(p.category)
       )
     }
-    return products.filter((p) => p.category === activeTab)
-  }, [activeTab])
+    return sourceProducts.filter((p) => p.category === activeTab)
+  }, [activeTab, sourceProducts])
 
   return (
     <section id="selection" className="mx-auto w-full max-w-7xl scroll-mt-28 px-5 py-16 sm:px-8 lg:py-24">

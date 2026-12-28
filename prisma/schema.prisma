@@ -21,17 +21,20 @@ model Shop {
 
 // Table Produits
 model Product {
-  id          String     @id @default(uuid())
-  name        String
-  description String?
-  price       Float
-  stock       Int        @default(0)
-  image_url   String?
-  shopId      String
-  shop        Shop       @relation(fields: [shopId], references: [id])
-  movements   Movement[]
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
+  id            String     @id @default(uuid())
+  name          String
+  description   String?
+  category      String     @default("Mode")
+  price         Float
+  purchasePrice Float?
+  stock         Int        @default(0)
+  variants      Json?      // Tableau [{ label: string, stock: number }]
+  image_url     String?
+  shopId        String
+  shop          Shop       @relation(fields: [shopId], references: [id])
+  movements     Movement[]
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
 }
 
 // Table Historique / Mouvements de stock
@@ -45,7 +48,7 @@ model Movement {
   createdAt DateTime @default(now())
 }
 
-// --- NOUVELLE TABLE : Utilisateurs (Gérants & Caissiers) ---
+// Utilisateurs (Gérants & Caissiers)
 model User {
   id        String   @id @default(uuid())
   email     String   @unique
@@ -56,11 +59,32 @@ model User {
   updatedAt DateTime @updatedAt
 }
 
-// À ajouter à la fin de prisma/schema.prisma
-
+// Ventes officielles encaissées (Caisse POS & Commandes en ligne confirmées)
 model Sale {
-  id        String   @id @default(cuid())
-  total     Float
-  items     Json     // On va stocker le résumé du panier ici au format texte (JSON)
-  createdAt DateTime @default(now())
+  id            String   @id @default(cuid())
+  total         Float
+  costTotal     Float?
+  paymentMethod String   @default("Espèces")
+  source        String   @default("POS") // "POS" ou "ONLINE"
+  cashierName   String?
+  items         Json     // Résumé du panier [{ id, name, category?, price, purchasePrice?, quantity, variant? }]
+  createdAt     DateTime @default(now())
+}
+
+// Commandes passées depuis la vitrine /boutique (WhatsApp)
+model Order {
+  id            String   @id @default(cuid())
+  orderNumber   String   @unique
+  customerName  String
+  customerPhone String?
+  deliveryCity  String
+  currency      String   @default("MRU")
+  items         Json
+  total         Float
+  paymentMethod String   @default("WhatsApp")
+  status        String   @default("PENDING") // PENDING, CONFIRMED, DELIVERED, CANCELLED
+  saleId        String?
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }

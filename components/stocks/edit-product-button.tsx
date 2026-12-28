@@ -4,21 +4,50 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Pencil, X } from 'lucide-react'
 import { updateProductAction } from '@/app/actions/product'
+import {
+  PRODUCT_CATEGORIES,
+  resolveStockWithVariants,
+  type ProductVariant,
+} from '@/lib/catalog'
+import { VariantEditor } from '@/components/stocks/variant-editor'
 
 type Product = {
   id: string
   name: string
   description: string | null
+  category?: string
   price: number
+  purchasePrice?: number | null
   stock: number
+  variants?: ProductVariant[]
   image_url: string | null
 }
 
-export function EditProductButton({ product }: { product: Product }) {
+export function EditProductButton({
+  product,
+  isAdmin = false,
+}: {
+  product: Product
+  isAdmin?: boolean
+}) {
   const router = useRouter()
   const [isOpen, setIsOpen] = useState(false)
   const [error, setError] = useState('')
+  const [variants, setVariants] = useState<ProductVariant[]>(product.variants ?? [])
+  const [stockValue, setStockValue] = useState(String(product.stock))
   const [isPending, startTransition] = useTransition()
+
+  const hasVariants = variants.length > 0
+  const displayStock = hasVariants
+    ? String(resolveStockWithVariants(Number(stockValue) || 0, variants))
+    : stockValue
+
+  function handleOpen() {
+    setVariants(product.variants ?? [])
+    setStockValue(String(product.stock))
+    setError('')
+    setIsOpen(true)
+  }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -40,7 +69,7 @@ export function EditProductButton({ product }: { product: Product }) {
     <>
       <button
         type="button"
-        onClick={() => setIsOpen(true)}
+        onClick={handleOpen}
         className="rounded-lg p-2 text-primary transition-colors hover:bg-accent"
         title="Modifier le produit"
         aria-label={`Modifier ${product.name}`}
@@ -58,7 +87,7 @@ export function EditProductButton({ product }: { product: Product }) {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl"
           >
             <div className="mb-4 flex items-center justify-between">
               <h2
@@ -78,20 +107,49 @@ export function EditProductButton({ product }: { product: Product }) {
             </div>
 
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor={`edit-name-${product.id}`}
-                  className="text-sm font-medium text-foreground"
-                >
-                  Nom
-                </label>
-                <input
-                  id={`edit-name-${product.id}`}
-                  name="name"
-                  defaultValue={product.name}
-                  required
-                  className="h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
-                />
+              <input
+                type="hidden"
+                name="variants_json"
+                value={JSON.stringify(variants)}
+              />
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={`edit-name-${product.id}`}
+                    className="text-sm font-medium text-foreground"
+                  >
+                    Nom
+                  </label>
+                  <input
+                    id={`edit-name-${product.id}`}
+                    name="name"
+                    defaultValue={product.name}
+                    required
+                    className="h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={`edit-category-${product.id}`}
+                    className="text-sm font-medium text-foreground"
+                  >
+                    Catégorie
+                  </label>
+                  <select
+                    id={`edit-category-${product.id}`}
+                    name="category"
+                    defaultValue={product.category || 'Mode'}
+                    className="h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                  >
+                    {PRODUCT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -110,13 +168,13 @@ export function EditProductButton({ product }: { product: Product }) {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
                 <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor={`edit-price-${product.id}`}
                     className="text-sm font-medium text-foreground"
                   >
-                    Prix unitaire
+                    Prix de vente
                   </label>
                   <input
                     id={`edit-price-${product.id}`}
@@ -129,24 +187,52 @@ export function EditProductButton({ product }: { product: Product }) {
                     className="h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
                   />
                 </div>
+
+                {isAdmin ? (
+                  <div className="flex flex-col gap-1.5">
+                    <label
+                      htmlFor={`edit-cost-${product.id}`}
+                      className="text-sm font-medium text-foreground"
+                    >
+                      Prix d&apos;achat
+                    </label>
+                    <input
+                      id={`edit-cost-${product.id}`}
+                      name="purchasePrice"
+                      type="number"
+                      min="0"
+                      step="any"
+                      defaultValue={product.purchasePrice ?? ''}
+                      placeholder="Ex: 2800"
+                      className="h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                    />
+                  </div>
+                ) : null}
+
                 <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor={`edit-stock-${product.id}`}
                     className="text-sm font-medium text-foreground"
                   >
-                    Stock
+                    Stock {hasVariants ? '(auto)' : ''}
                   </label>
                   <input
                     id={`edit-stock-${product.id}`}
                     name="stock"
                     type="number"
                     min="0"
-                    defaultValue={product.stock}
+                    readOnly={hasVariants}
+                    value={displayStock}
+                    onChange={(e) => setStockValue(e.target.value)}
                     required
-                    className="h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                    className={`h-10 rounded-xl border border-input px-3 text-sm text-foreground outline-none focus:border-primary ${
+                      hasVariants ? 'bg-muted text-muted-foreground' : 'bg-background'
+                    }`}
                   />
                 </div>
               </div>
+
+              <VariantEditor variants={variants} onChange={setVariants} />
 
               <div className="flex flex-col gap-1.5">
                 <label

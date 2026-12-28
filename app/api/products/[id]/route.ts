@@ -1,10 +1,12 @@
 import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
+import { parseVariants, resolveStockWithVariants, toVariantsJson } from '@/lib/catalog'
 
-async function hasStaffSession() {
+async function getStaffRole() {
   const role = (await cookies()).get('session_role')?.value
-  return role === 'admin' || role === 'caissier'
+  if (role === 'admin' || role === 'caissier') return role
+  return null
 }
 
 // MODIFIER UN PRODUIT (PUT)
@@ -12,7 +14,8 @@ export async function PUT(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await hasStaffSession())) {
+  const role = await getStaffRole()
+  if (!role) {
     return NextResponse.json({ error: 'Accès non autorisé.' }, { status: 401 })
   }
 
@@ -21,7 +24,15 @@ export async function PUT(
     const productId = resolvedParams.id
 
     const body = await request.json()
-    const { name, description, price, stock, image_url } = body
+    const { name, description, category, price, purchasePrice, stock, variants, image_url } = body
+
+    const parsedVariants = variants !== undefined ? parseVariants(variants) : undefined
+    const computedStock =
+      parsedVariants && parsedVariants.length > 0
+        ? resolveStockWithVariants(Number(stock) || 0, parsedVariants)
+        : stock !== undefined
+          ? Math.max(0, parseInt(stock, 10))
+          : undefined
 
     const updatedProduct = await prisma.product.update({
       where: {
@@ -30,8 +41,16 @@ export async function PUT(
       data: {
         name,
         description,
+        ...(category !== undefined ? { category: String(category).trim() || 'Mode' } : {}),
         price: price !== undefined ? parseFloat(price) : undefined,
-        stock: stock !== undefined ? Math.max(0, parseInt(stock, 10)) : undefined,
+        ...(role === 'admin' && purchasePrice !== undefined
+          ? {
+              purchasePrice:
+                purchasePrice === null || purchasePrice === '' ? null : Math.max(0, parseFloat(purchasePrice)),
+            }
+          : {}),
+        stock: computedStock,
+        ...(parsedVariants !== undefined ? { variants: toVariantsJson(parsedVariants) } : {}),
         image_url,
       },
     })
@@ -51,7 +70,8 @@ export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await hasStaffSession())) {
+  const role = await getStaffRole()
+  if (!role) {
     return NextResponse.json({ error: 'Accès non autorisé.' }, { status: 401 })
   }
 

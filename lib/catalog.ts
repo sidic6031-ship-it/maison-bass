@@ -1,0 +1,140 @@
+import type { Prisma } from '@prisma/client'
+
+export const PRODUCT_CATEGORIES = [
+  'Bazin',
+  'Maillots',
+  'Robes',
+  'T-shirts',
+  'Chaussures',
+  'Accessoires',
+  'Mode',
+] as const
+
+export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number]
+
+export interface ProductVariant {
+  label: string
+  stock: number
+}
+
+/**
+ * Convertit un tableau de variantes en valeur compatible Prisma Json.
+ */
+export function toVariantsJson(variants: ProductVariant[]): Prisma.InputJsonValue {
+  return variants.map((v) => ({ label: v.label, stock: v.stock })) as Prisma.InputJsonValue
+}
+
+const CATEGORY_RULES: Array<{ category: ProductCategory; keywords: string[] }> = [
+  { category: 'Bazin', keywords: ['bazin', 'boubou', 'getzner', 'dentelle', 'brodé'] },
+  { category: 'Maillots', keywords: ['maillot', 'foot', 'sport', 'jersey', 'équipe'] },
+  { category: 'Robes', keywords: ['robe', 'wax', 'ankara', 'jupe', 'abaya'] },
+  { category: 'T-shirts', keywords: ['t-shirt', 'tshirt', 'polo', 'chemise', 'tee'] },
+  { category: 'Chaussures', keywords: ['chaussure', 'sneaker', 'basket', 'sandale', 'pointure', 'mocassin'] },
+  { category: 'Accessoires', keywords: ['casquette', 'sac', 'ceinture', 'bonnet', 'écharpe', 'montre'] },
+]
+
+/**
+ * Déduit automatiquement une catégorie lorsqu'un ancien article a la catégorie générique "Mode".
+ */
+export function inferCategory(name: string, description: string | null, explicitCategory?: string | null): string {
+  const cleanExplicit = (explicitCategory ?? '').trim()
+  if (cleanExplicit && cleanExplicit !== 'Mode') {
+    return cleanExplicit
+  }
+  const haystack = `${name} ${description ?? ''}`.toLowerCase()
+  for (const rule of CATEGORY_RULES) {
+    if (rule.keywords.some((kw) => haystack.includes(kw))) {
+      return rule.category
+    }
+  }
+  return cleanExplicit || 'Mode'
+}
+
+/**
+ * Normalise le champ JSON variants en tableau typé et trié.
+ */
+export function parseVariants(raw: unknown): ProductVariant[] {
+  let list: unknown = raw
+  if (typeof raw === 'string') {
+    try {
+      list = JSON.parse(raw)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(list)) return []
+
+  const seen = new Set<string>()
+  const normalized: ProductVariant[] = []
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue
+    const label = String((entry as { label?: unknown }).label ?? '').trim()
+    const stock = Math.max(0, Math.floor(Number((entry as { stock?: unknown }).stock ?? 0)))
+    if (!label || Number.isNaN(stock) || seen.has(label.toLowerCase())) continue
+    seen.add(label.toLowerCase())
+    normalized.push({ label, stock })
+  }
+  return normalized
+}
+
+/**
+ * Calcule le stock total à partir des variantes si présentes, sinon garde le stock saisi.
+ */
+export function resolveStockWithVariants(fallbackStock: number, variants: ProductVariant[]): number {
+  if (variants.length > 0) {
+    return variants.reduce((sum, v) => sum + Math.max(0, Math.floor(v.stock)), 0)
+  }
+  return Math.max(0, Math.floor(Number(fallbackStock) || 0))
+}
+
+/**
+ * Applique une variation de stock (-qty ou +qty) sur une variante donnée, si le produit en possède.
+ */
+export function applyVariantDelta(
+  variants: ProductVariant[],
+  variantLabel: string | undefined | null,
+  delta: number,
+  productName: string
+): ProductVariant[] {
+  if (variants.length === 0) return []
+
+  const cleanLabel = (variantLabel ?? '').trim()
+  let targetIndex = cleanLabel
+    ? variants.findIndex((v) => v.label.toLowerCase() === cleanLabel.toLowerCase())
+    : -1
+
+  // Fallback si aucun label envoyé sur un produit qui a des variantes :
+  // en sortie, prend la première variante ayant assez de stock ; en entrée, la première variante.
+  if (targetIndex === -1 && !cleanLabel) {
+    if (delta < 0) {
+      targetIndex = variants.findIndex((v) => v.stock >= Math.abs(delta))
+    } else {
+      targetIndex = 0
+    }
+  }
+
+  if (targetIndex === -1) {
+    throw new Error(`Variante "${cleanLabel}" introuvable pour ${productName}.`)
+  }
+
+  const target = variants[targetIndex]
+  const nextStock = target.stock + delta
+  if (nextStock < 0) {
+    throw new Error(
+      `Stock insuffisant pour ${productName} (${target.label} : ${target.stock} disponible(s)).`
+    )
+  }
+
+  return variants.map((v, idx) => (idx === targetIndex ? { ...v, stock: nextStock } : v))
+}
+
+export const PAYMENT_METHOD_OPTIONS = [
+  'Espèces',
+  'Wave',
+  'Orange Money',
+  'Bankily',
+  'Carte',
+  'WhatsApp',
+] as const
+
+export type OrderStatus = 'PENDING' | 'CONFIRMED' | 'DELIVERED' | 'CANCELLED'

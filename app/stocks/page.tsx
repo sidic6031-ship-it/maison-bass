@@ -1,29 +1,66 @@
+import { cookies } from 'next/headers'
 import Link from 'next/link'
 import { ShoppingCart, PackagePlus } from 'lucide-react'
 import { AppShell } from '@/components/app-shell'
-import { InventoryManager } from '@/components/stocks/inventory-manager'
+import {
+  InventoryManager,
+  type InventoryMovement,
+  type InventoryProduct,
+} from '@/components/stocks/inventory-manager'
 import { DbOfflineBanner } from '@/components/db-offline-banner'
 import { safeDbQuery } from '@/lib/db-safe'
+import { inferCategory, parseVariants } from '@/lib/catalog'
 import prisma from '@/lib/prisma'
 
 export const dynamic = 'force-dynamic'
 
 export default async function StocksPage() {
-  const { data: products, dbOffline } = await safeDbQuery(
-    () =>
-      prisma.product.findMany({
-        orderBy: { createdAt: 'desc' },
-      }),
-    []
-  )
+  const role = (await cookies()).get('session_role')?.value
+  const isAdmin = role === 'admin'
 
-  const formattedProducts = products.map((p) => ({
+  const [{ data: products, dbOffline: prodOffline }, { data: movements, dbOffline: movOffline }] =
+    await Promise.all([
+      safeDbQuery(
+        () =>
+          prisma.product.findMany({
+            orderBy: { createdAt: 'desc' },
+          }),
+        []
+      ),
+      safeDbQuery(
+        () =>
+          prisma.movement.findMany({
+            take: 40,
+            orderBy: { createdAt: 'desc' },
+            include: {
+              product: {
+                select: { name: true },
+              },
+            },
+          }),
+        []
+      ),
+    ])
+
+  const formattedProducts: InventoryProduct[] = products.map((p) => ({
     id: p.id,
     name: p.name,
     description: p.description,
+    category: inferCategory(p.name, p.description, p.category),
     price: p.price,
+    purchasePrice: isAdmin ? p.purchasePrice : null,
     stock: p.stock,
+    variants: parseVariants(p.variants),
     image_url: p.image_url,
+  }))
+
+  const formattedMovements: InventoryMovement[] = movements.map((m) => ({
+    id: m.id,
+    type: m.type === 'IN' ? 'IN' : 'OUT',
+    quantity: m.quantity,
+    reason: m.reason || 'Mouvement de stock',
+    productName: m.product?.name || 'Produit',
+    createdAt: m.createdAt.toISOString(),
   }))
 
   const headerActions = (
@@ -48,11 +85,15 @@ export default async function StocksPage() {
   return (
     <AppShell
       title="Gestion de l'Inventaire"
-      subtitle="Catalogue, niveaux de stock et réapprovisionnement en temps réel"
+      subtitle="Catalogue, variantes, niveaux de stock et mouvements en temps réel"
       actions={headerActions}
     >
-      {dbOffline ? <DbOfflineBanner /> : null}
-      <InventoryManager initialProducts={formattedProducts} />
+      {prodOffline || movOffline ? <DbOfflineBanner /> : null}
+      <InventoryManager
+        initialProducts={formattedProducts}
+        initialMovements={formattedMovements}
+        isAdmin={isAdmin}
+      />
     </AppShell>
   )
 }

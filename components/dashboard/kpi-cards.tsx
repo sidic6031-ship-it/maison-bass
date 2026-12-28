@@ -23,11 +23,14 @@ interface KpiCardsProps {
   inventoryValue: number
   totalProductsCount: number
   periodLabel: string
+  isAdmin?: boolean
+  netMargin?: number | null
+  marginPercent?: number | null
 }
 
 /**
  * Cartes de synthèse financière et opérationnelle synchronisées
- * avec les filtres de période et les données réelles MySQL.
+ * avec les filtres de période et les données réelles Postgres.
  */
 export function KpiCards({
   revenue,
@@ -38,6 +41,9 @@ export function KpiCards({
   inventoryValue,
   totalProductsCount,
   periodLabel,
+  isAdmin = false,
+  netMargin = null,
+  marginPercent = null,
 }: KpiCardsProps) {
   const { currency } = useCurrency()
 
@@ -115,6 +121,26 @@ export function KpiCards({
           </div>
 
           <div className="grid grid-cols-2 gap-3 rounded-2xl bg-primary-foreground/10 p-4 sm:flex sm:items-center sm:gap-6">
+            {isAdmin ? (
+              <>
+                <div>
+                  <p className="text-xs text-primary-foreground/70">Marge brute réelle</p>
+                  <p className="mt-1 text-base font-semibold text-primary-foreground sm:text-lg tabular-nums">
+                    {netMargin !== null ? (
+                      <>
+                        {formatPrice(netMargin, currency)}
+                        {marginPercent !== null ? (
+                          <span className="ml-1.5 text-xs opacity-85">({marginPercent}%)</span>
+                        ) : null}
+                      </>
+                    ) : (
+                      'En attente de ventes'
+                    )}
+                  </p>
+                </div>
+                <div className="hidden h-9 w-px bg-primary-foreground/20 sm:block" />
+              </>
+            ) : null}
             <div>
               <p className="flex items-center gap-1.5 text-xs text-primary-foreground/70">
                 <Boxes className="size-3.5" aria-hidden="true" />

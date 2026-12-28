@@ -1,6 +1,7 @@
 import prisma from '@/lib/prisma'
 import { safeDbQuery } from '@/lib/db-safe'
-import StorefrontClient from '@/components/StorefrontClient'
+import { inferCategory, parseVariants } from '@/lib/catalog'
+import StorefrontClient, { type ShopConfig } from '@/components/StorefrontClient'
 
 export const dynamic = 'force-dynamic'
 
@@ -10,46 +11,35 @@ export const metadata = {
     'Parcourez le catalogue en ligne Maison B.A.S.S. : bazin riche, maillots de sport, robes, chaussures et accessoires. Commande rapide sur WhatsApp.',
 }
 
-const CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
-  { category: 'Bazin', keywords: ['bazin', 'boubou', 'getzner', 'dentelle', 'brodé'] },
-  { category: 'Maillots', keywords: ['maillot', 'foot', 'sport', 'jersey', 'équipe'] },
-  { category: 'Robes', keywords: ['robe', 'wax', 'ankara', 'jupe', 'abaya'] },
-  { category: 'T-shirts', keywords: ['t-shirt', 'tshirt', 'polo', 'chemise', 'tee'] },
-  { category: 'Chaussures', keywords: ['chaussure', 'sneaker', 'basket', 'sandale', 'pointure', 'mocassin'] },
-  { category: 'Accessoires', keywords: ['casquette', 'sac', 'ceinture', 'bonnet', 'écharpe', 'montre'] },
-]
-
-/**
- * Déduit la catégorie catalogue à partir du nom et de la description du produit MySQL.
- */
-function inferCategory(name: string, description: string | null): string {
-  const haystack = `${name} ${description ?? ''}`.toLowerCase()
-  for (const rule of CATEGORY_RULES) {
-    if (rule.keywords.some((kw) => haystack.includes(kw))) {
-      return rule.category
-    }
-  }
-  return 'Mode'
-}
-
 export default async function BoutiquePage() {
-  const { data: dbProducts } = await safeDbQuery(
-    () =>
-      prisma.product.findMany({
-        orderBy: { createdAt: 'desc' },
-      }),
-    []
-  )
+  const [{ data: dbProducts }, { data: shop }] = await Promise.all([
+    safeDbQuery(
+      () =>
+        prisma.product.findMany({
+          orderBy: { createdAt: 'desc' },
+        }),
+      []
+    ),
+    safeDbQuery(() => prisma.shop.findFirst(), null),
+  ])
 
   const formattedProducts = dbProducts.map((p) => ({
     id: p.id,
     name: p.name,
-    category: inferCategory(p.name, p.description),
+    category: inferCategory(p.name, p.description, p.category),
     price: p.price,
     stock: p.stock,
+    variants: parseVariants(p.variants),
     image: p.image_url || '/placeholder.svg',
     description: p.description,
   }))
 
-  return <StorefrontClient initialProducts={formattedProducts} />
+  const shopConfig: ShopConfig = {
+    name: shop?.name || 'Maison B.A.S.S.',
+    whatsapp: shop?.whatsapp || '221787173264',
+    message: shop?.message || 'Bonjour, je souhaite commander depuis Maison B.A.S.S :',
+    defaultCurrency: shop?.currency === 'MRU' ? 'MRU' : 'FCFA',
+  }
+
+  return <StorefrontClient initialProducts={formattedProducts} shopConfig={shopConfig} />
 }

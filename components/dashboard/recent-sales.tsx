@@ -10,11 +10,13 @@ interface SaleEntry {
   id: string
   date: string
   total: number
+  paymentMethod?: string
+  source?: 'POS' | 'ONLINE'
   items: Array<{ name?: string; qty?: number; quantity?: number }>
 }
 
 /**
- * Aperçu des 5 dernières transactions enregistrées en base MySQL.
+ * Aperçu des 5 dernières transactions enregistrées en base Postgres.
  */
 export function RecentSales({ sales }: { sales: SaleEntry[] }) {
   const { currency } = useCurrency()
@@ -76,13 +78,19 @@ export function RecentSales({ sales }: { sales: SaleEntry[] }) {
                     <p className="truncate text-sm font-medium text-foreground">
                       {firstNames || 'Vente boutique'}
                     </p>
-                    <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       <Clock className="size-3 shrink-0" aria-hidden="true" />
                       <span>{dateLabel}</span>
                       <span>•</span>
                       <span>
                         {totalQty} article{totalQty > 1 ? 's' : ''}
                       </span>
+                      {sale.paymentMethod ? (
+                        <>
+                          <span>•</span>
+                          <span className="font-medium text-foreground">{sale.paymentMethod}</span>
+                        </>
+                      ) : null}
                     </p>
                   </div>
                   <span className="shrink-0 text-sm font-semibold text-primary tabular-nums">

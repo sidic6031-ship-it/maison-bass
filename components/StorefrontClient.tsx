@@ -27,9 +27,10 @@ import { CurrencySwitcher, useCurrency } from '@/components/currency-context'
 import { ManageCookiesButton } from '@/components/cookie-banner'
 import { ThemeToggle } from '@/components/theme-provider'
 import { formatPrice, LOW_STOCK_THRESHOLD } from '@/lib/data'
+import { type ProductVariant } from '@/lib/catalog'
 import { processOrder } from '@/app/actions'
 
-type CartLine = { id: string | number; qty: number }
+type CartLine = { id: string | number; variant?: string | null; qty: number }
 
 export interface StorefrontProduct {
   id: string | number
@@ -37,23 +38,60 @@ export interface StorefrontProduct {
   category: string
   price: number
   stock: number
+  variants?: ProductVariant[]
   image?: string
   description?: string | null
 }
 
+export interface ShopConfig {
+  name: string
+  whatsapp: string
+  message: string
+  defaultCurrency: 'MRU' | 'FCFA'
+}
+
 type SortOption = 'recent' | 'price-asc' | 'price-desc' | 'available'
 
-const WHATSAPP_ORDER_NUMBER = '221787173264'
 const DELIVERY_CITIES = ['Dakar', 'Nouakchott', 'Autre ville (Sénégal / Mauritanie)']
+const STOREFRONT_PAYMENT_CHOICES = [
+  'WhatsApp (À confirmer)',
+  'Wave',
+  'Orange Money',
+  'Bankily',
+  'Espèces à la livraison',
+]
+
+function makeLineKey(id: string | number, variant?: string | null) {
+  return `${String(id)}::${(variant ?? '').trim().toLowerCase()}`
+}
+
+function getAvailableStock(product: StorefrontProduct, variantLabel?: string | null): number {
+  const variants = product.variants ?? []
+  if (variants.length === 0) return product.stock
+  if (variantLabel) {
+    const found = variants.find((v) => v.label.toLowerCase() === variantLabel.toLowerCase())
+    return found ? found.stock : 0
+  }
+  return variants.reduce((sum, v) => sum + v.stock, 0)
+}
+
+function getDefaultVariant(product: StorefrontProduct): string | null {
+  const variants = product.variants ?? []
+  if (variants.length === 0) return null
+  const inStock = variants.find((v) => v.stock > 0)
+  return (inStock || variants[0]).label
+}
 
 /**
  * Vitrine e-commerce Maison B.A.S.S. inspirée des standards éditoriaux
- * (Daily Paper / Tongoro) avec aperçu rapide, devise dynamique et panier WhatsApp.
+ * (Daily Paper / Tongoro) avec aperçu rapide, variantes, devise dynamique et panier WhatsApp.
  */
 export default function StorefrontClient({
   initialProducts,
+  shopConfig,
 }: {
   initialProducts: StorefrontProduct[]
+  shopConfig: ShopConfig
 }) {
   const router = useRouter()
   const { currency } = useCurrency()
@@ -61,6 +99,7 @@ export default function StorefrontClient({
   const [localProducts, setLocalProducts] = useState<StorefrontProduct[]>(initialProducts)
   const [cart, setCart] = useState<CartLine[]>([])
   const [isCartLoaded, setIsCartLoaded] = useState(false)
+  const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>({})
 
   const [query, setQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState('Tous')
@@ -69,12 +108,18 @@ export default function StorefrontClient({
   const [isCartOpen, setIsCartOpen] = useState(false)
   const [quickViewProduct, setQuickViewProduct] = useState<StorefrontProduct | null>(null)
   const [quickViewQty, setQuickViewQty] = useState(1)
+  const [quickViewVariant, setQuickViewVariant] = useState<string | null>(null)
 
   const [customerName, setCustomerName] = useState('')
+  const [customerPhone, setCustomerPhone] = useState('')
   const [deliveryCity, setDeliveryCity] = useState('Dakar')
+  const [preferredPayment, setPreferredPayment] = useState(STOREFRONT_PAYMENT_CHOICES[0])
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [orderError, setOrderError] = useState('')
-  const [lastWhatsappUrl, setLastWhatsappUrl] = useState<string | null>(null)
+  const [lastOrderReceipt, setLastOrderReceipt] = useState<{
+    whatsappUrl: string
+    orderNumber: string
+  } | null>(null)
 
   useEffect(() => {
     setLocalProducts(initialProducts)
@@ -151,33 +196,51 @@ export default function StorefrontClient({
     return list
   }, [query, activeCategory, sortBy, localProducts])
 
-  const addToCart = (id: string | number, amount = 1, openDrawer = true) => {
+  const addToCart = (
+    id: string | number,
+    amount = 1,
+    openDrawer = true,
+    explicitVariant?: string | null
+  ) => {
     const product = localProducts.find((p) => String(p.id) === String(id))
-    if (!product || product.stock <= 0) return
+    if (!product) return
+
+    const chosenVariant =
+      explicitVariant !== undefined
+        ? explicitVariant
+        : selectedVariants[String(id)] ?? getDefaultVariant(product)
+    const maxAvail = getAvailableStock(product, chosenVariant)
+    if (maxAvail <= 0) return
+
+    const key = makeLineKey(id, chosenVariant)
 
     setCart((prev) => {
-      const found = prev.find((l) => String(l.id) === String(id))
+      const found = prev.find((l) => makeLineKey(l.id, l.variant) === key)
       if (found) {
-        const nextQty = Math.min(product.stock, found.qty + amount)
-        return prev.map((l) => (String(l.id) === String(id) ? { ...l, qty: nextQty } : l))
+        const nextQty = Math.min(maxAvail, found.qty + amount)
+        return prev.map((l) =>
+          makeLineKey(l.id, l.variant) === key ? { ...l, qty: nextQty } : l
+        )
       }
-      return [...prev, { id, qty: Math.min(product.stock, amount) }]
+      return [...prev, { id, variant: chosenVariant ?? null, qty: Math.min(maxAvail, amount) }]
     })
-    setLastWhatsappUrl(null)
+    setLastOrderReceipt(null)
     setOrderError('')
     if (openDrawer) setIsCartOpen(true)
   }
 
-  const updateQty = (id: string | number, delta: number) => {
+  const updateQty = (id: string | number, variant: string | null | undefined, delta: number) => {
     const product = localProducts.find((p) => String(p.id) === String(id))
     if (!product) return
+    const maxAvail = getAvailableStock(product, variant)
+    const key = makeLineKey(id, variant)
 
     setCart((prev) =>
       prev
         .map((l) => {
-          if (String(l.id) === String(id)) {
+          if (makeLineKey(l.id, l.variant) === key) {
             const newQty = l.qty + delta
-            if (newQty > product.stock) return l
+            if (newQty > maxAvail) return l
             return { ...l, qty: newQty }
           }
           return l
@@ -186,8 +249,10 @@ export default function StorefrontClient({
     )
   }
 
-  const removeLine = (id: string | number) =>
-    setCart((prev) => prev.filter((l) => String(l.id) !== String(id)))
+  const removeLine = (id: string | number, variant?: string | null) => {
+    const key = makeLineKey(id, variant)
+    setCart((prev) => prev.filter((l) => makeLineKey(l.id, l.variant) !== key))
+  }
 
   const lines = cart
     .map((line) => {
@@ -202,6 +267,7 @@ export default function StorefrontClient({
   const openQuickView = (product: StorefrontProduct) => {
     setQuickViewProduct(product)
     setQuickViewQty(1)
+    setQuickViewVariant(selectedVariants[String(product.id)] ?? getDefaultVariant(product))
   }
 
   const sendWhatsAppOrder = async () => {
@@ -211,10 +277,18 @@ export default function StorefrontClient({
     setOrderError('')
 
     try {
-      const orderPayload = cart.map((item) => ({
-        id: item.id,
-        qty: item.qty,
-      }))
+      const orderPayload = {
+        items: lines.map((item) => ({
+          id: item.product.id,
+          variant: item.variant ?? null,
+          qty: item.qty,
+        })),
+        customerName: customerName.trim() || 'Client Boutique',
+        customerPhone: customerPhone.trim() || undefined,
+        deliveryCity,
+        currency,
+        paymentMethod: preferredPayment,
+      }
 
       const result = await processOrder(orderPayload)
 
@@ -224,54 +298,60 @@ export default function StorefrontClient({
       }
 
       const updatedProducts = localProducts.map((product) => {
-        const cartItem = cart.find((item) => String(item.id) === String(product.id))
-        if (cartItem) {
-          return {
-            ...product,
-            stock: Math.max(0, product.stock - cartItem.qty),
+        const matchingLines = lines.filter((item) => String(item.product.id) === String(product.id))
+        if (matchingLines.length === 0) return product
+
+        let nextVariants = product.variants ? [...product.variants] : []
+        let deductedTotal = 0
+
+        for (const ml of matchingLines) {
+          deductedTotal += ml.qty
+          if (nextVariants.length > 0 && ml.variant) {
+            nextVariants = nextVariants.map((v) =>
+              v.label.toLowerCase() === ml.variant!.toLowerCase()
+                ? { ...v, stock: Math.max(0, v.stock - ml.qty) }
+                : v
+            )
           }
         }
-        return product
+
+        const nextStock =
+          nextVariants.length > 0
+            ? nextVariants.reduce((sum, v) => sum + v.stock, 0)
+            : Math.max(0, product.stock - deductedTotal)
+
+        return {
+          ...product,
+          stock: nextStock,
+          variants: nextVariants,
+        }
       })
 
       setLocalProducts(updatedProducts)
 
-      const newSale = {
-        id: `CMD-${Date.now()}`,
-        date: new Date().toISOString(),
-        items: lines.map((l) => ({
-          id: l.product.id,
-          name: l.product.name,
-          productName: l.product.name,
-          category: l.product.category,
-          price: l.product.price,
-          qty: l.qty,
-          quantity: l.qty,
-          revenue: l.product.price * l.qty,
-        })),
-        total,
-        paymentMethod: 'WhatsApp',
-      }
-
-      const existingSales = JSON.parse(localStorage.getItem('maison_bass_sales') || '[]')
-      localStorage.setItem('maison_bass_sales', JSON.stringify([newSale, ...existingSales]))
-
+      const orderRef = result.orderNumber || `MBS-${Date.now().toString().slice(-6)}`
       const itemsText = lines
         .map(
-          ({ qty, product }) =>
-            `▫️ ${qty}x ${product.name} — ${formatPrice(product.price * qty, currency)}`
+          ({ qty, variant, product }) =>
+            `▫️ ${qty}x ${product.name}${variant ? ` (${variant})` : ''} — ${formatPrice(product.price * qty, currency)}`
         )
         .join('\n')
 
       const clientLines = [
+        `Réf. commande : *#${orderRef}*`,
         customerName.trim() ? `Client : *${customerName.trim()}*` : null,
+        customerPhone.trim() ? `Téléphone : *${customerPhone.trim()}*` : null,
         `Zone de livraison : *${deliveryCity}*`,
+        `Règlement souhaité : *${preferredPayment}*`,
       ].filter(Boolean) as string[]
 
+      const introLine =
+        shopConfig.message?.trim() || 'Je souhaite passer une commande depuis la boutique en ligne :'
+
       const message = [
-        '*Bonjour Maison B.A.S.S. !*',
+        `*${shopConfig.name || 'Maison B.A.S.S.'}*`,
         '',
-        'Je souhaite passer une commande depuis la boutique en ligne :',
+        introLine,
         '',
         ...clientLines,
         '',
@@ -282,8 +362,9 @@ export default function StorefrontClient({
         'Merci de me confirmer la disponibilité et les modalités de livraison.',
       ].join('\n')
 
-      const whatsappUrl = `https://wa.me/${WHATSAPP_ORDER_NUMBER}?text=${encodeURIComponent(message)}`
-      setLastWhatsappUrl(whatsappUrl)
+      const targetPhone = shopConfig.whatsapp.replace(/\D/g, '') || '221787173264'
+      const whatsappUrl = `https://wa.me/${targetPhone}?text=${encodeURIComponent(message)}`
+      setLastOrderReceipt({ whatsappUrl, orderNumber: orderRef })
       window.open(whatsappUrl, '_blank', 'noopener,noreferrer')
 
       setCart([])
@@ -574,6 +655,39 @@ export default function StorefrontClient({
                       {formatPrice(product.price, currency)}
                     </p>
 
+                    {product.variants && product.variants.length > 0 ? (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5" role="group" aria-label={`Tailles pour ${product.name}`}>
+                        {product.variants.map((v) => {
+                          const currentChosen =
+                            selectedVariants[String(product.id)] ?? getDefaultVariant(product)
+                          const isSelected = currentChosen === v.label
+                          const vOut = v.stock === 0
+                          return (
+                            <button
+                              key={v.label}
+                              type="button"
+                              disabled={vOut}
+                              onClick={() =>
+                                setSelectedVariants((prev) => ({
+                                  ...prev,
+                                  [String(product.id)]: v.label,
+                                }))
+                              }
+                              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                                isSelected
+                                  ? 'border-primary bg-primary text-primary-foreground'
+                                  : vOut
+                                    ? 'cursor-not-allowed border-border/50 text-muted-foreground/40 line-through'
+                                    : 'border-border bg-background text-foreground hover:border-primary/50'
+                              }`}
+                            >
+                              {v.label}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ) : null}
+
                     <div className="mt-auto pt-3">
                       <Button
                         type="button"
@@ -587,7 +701,9 @@ export default function StorefrontClient({
                         ) : inCart ? (
                           <span className="inline-flex items-center gap-1.5">
                             <CheckCircle2 className="size-4" aria-hidden="true" />
-                            Dans le panier ({inCart.qty})
+                            Dans le panier ({cart
+                              .filter((item) => String(item.id) === String(product.id))
+                              .reduce((s, item) => s + item.qty, 0)})
                           </span>
                         ) : (
                           'Ajouter au panier'
@@ -664,7 +780,41 @@ export default function StorefrontClient({
               </div>
 
               <div className="mt-6 space-y-3 border-t border-border pt-5">
-                {quickViewProduct.stock > 0 ? (
+                {quickViewProduct.variants && quickViewProduct.variants.length > 0 ? (
+                  <div>
+                    <p className="mb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                      Choisir la taille / variante
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {quickViewProduct.variants.map((v) => {
+                        const selected = quickViewVariant === v.label
+                        const vOut = v.stock === 0
+                        return (
+                          <button
+                            key={v.label}
+                            type="button"
+                            disabled={vOut}
+                            onClick={() => {
+                              setQuickViewVariant(v.label)
+                              setQuickViewQty((q) => Math.min(Math.max(1, v.stock), q))
+                            }}
+                            className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                              selected
+                                ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+                                : vOut
+                                  ? 'cursor-not-allowed border-border/50 text-muted-foreground/40 line-through'
+                                  : 'border-border bg-background text-foreground hover:border-primary/50'
+                            }`}
+                          >
+                            {v.label} <span className="opacity-75">({v.stock})</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {getAvailableStock(quickViewProduct, quickViewVariant) > 0 ? (
                   <>
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-medium text-foreground">Quantité</span>
@@ -681,7 +831,12 @@ export default function StorefrontClient({
                         <button
                           type="button"
                           onClick={() =>
-                            setQuickViewQty((q) => Math.min(quickViewProduct.stock, q + 1))
+                            setQuickViewQty((q) =>
+                              Math.min(
+                                getAvailableStock(quickViewProduct, quickViewVariant),
+                                q + 1
+                              )
+                            )
                           }
                           className="flex size-8 items-center justify-center rounded-lg bg-background text-foreground shadow-sm hover:bg-accent"
                           aria-label="Augmenter la quantité"
@@ -694,7 +849,7 @@ export default function StorefrontClient({
                     <Button
                       type="button"
                       onClick={() => {
-                        addToCart(quickViewProduct.id, quickViewQty, true)
+                        addToCart(quickViewProduct.id, quickViewQty, true, quickViewVariant)
                         setQuickViewProduct(null)
                       }}
                       className="h-12 w-full rounded-xl text-sm font-semibold"
@@ -745,20 +900,19 @@ export default function StorefrontClient({
         </div>
 
         <div className="flex-1 overflow-y-auto p-6">
-          {lastWhatsappUrl && lines.length === 0 ? (
+          {lastOrderReceipt && lines.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center space-y-4 text-center">
               <div className="flex size-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                 <CheckCircle2 className="size-8" aria-hidden="true" />
               </div>
               <h3 className="text-lg font-semibold text-foreground">
-                Commande enregistrée !
+                Commande #{lastOrderReceipt.orderNumber} enregistrée !
               </h3>
               <p className="max-w-xs text-sm text-muted-foreground">
-                Votre demande s&apos;ouvre sur WhatsApp. Si la fenêtre ne s&apos;est pas lancée
-                automatiquement, cliquez ci-dessous :
+                Votre commande est enregistrée dans notre système et s&apos;ouvre sur WhatsApp.
               </p>
               <a
-                href={lastWhatsappUrl}
+                href={lastOrderReceipt.whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 rounded-full bg-[#25D366] px-6 py-3 text-sm font-semibold text-white shadow-md hover:bg-[#128C7E]"
@@ -770,7 +924,7 @@ export default function StorefrontClient({
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  setLastWhatsappUrl(null)
+                  setLastOrderReceipt(null)
                   setIsCartOpen(false)
                 }}
                 className="rounded-full"
@@ -794,9 +948,9 @@ export default function StorefrontClient({
             </div>
           ) : (
             <div className="space-y-5">
-              {lines.map(({ id, qty, product }) => (
+              {lines.map(({ id, variant, qty, product }) => (
                 <div
-                  key={id}
+                  key={makeLineKey(id, variant)}
                   className="flex gap-4 rounded-2xl border border-border/80 bg-card p-3"
                 >
                   <div className="relative size-20 shrink-0 overflow-hidden rounded-xl border border-border bg-muted">
@@ -814,11 +968,14 @@ export default function StorefrontClient({
                         <h4 className="line-clamp-1 text-sm font-semibold text-foreground">
                           {product.name}
                         </h4>
-                        <p className="text-xs text-muted-foreground">{product.category}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {product.category}
+                          {variant ? ` • Taille/Var. : ${variant}` : ''}
+                        </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => removeLine(id)}
+                        onClick={() => removeLine(id, variant)}
                         aria-label={`Retirer ${product.name}`}
                         className="p-1 text-muted-foreground transition-colors hover:text-destructive"
                       >
@@ -830,7 +987,7 @@ export default function StorefrontClient({
                       <div className="flex items-center rounded-lg border border-border bg-muted/50 p-0.5">
                         <button
                           type="button"
-                          onClick={() => updateQty(id, -1)}
+                          onClick={() => updateQty(id, variant, -1)}
                           aria-label="Retirer un exemplaire"
                           className="flex size-7 items-center justify-center rounded-md bg-background text-foreground shadow-sm transition-colors hover:bg-accent"
                         >
@@ -839,7 +996,7 @@ export default function StorefrontClient({
                         <span className="w-7 text-center text-xs font-semibold">{qty}</span>
                         <button
                           type="button"
-                          onClick={() => updateQty(id, 1)}
+                          onClick={() => updateQty(id, variant, 1)}
                           aria-label="Ajouter un exemplaire"
                           className="flex size-7 items-center justify-center rounded-md bg-background text-foreground shadow-sm transition-colors hover:bg-accent"
                         >
@@ -855,17 +1012,24 @@ export default function StorefrontClient({
                 </div>
               ))}
 
-              {/* Informations rapides pour pré-remplir le message WhatsApp */}
+              {/* Informations client sans inscription obligatoire */}
               <div className="space-y-3 rounded-2xl border border-border bg-muted/40 p-4">
                 <p className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                  Détails de livraison (optionnel)
+                  Coordonnées &amp; livraison
                 </p>
                 <div className="space-y-2.5">
                   <input
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Votre nom"
+                    placeholder="Votre nom complet"
+                    className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+                  />
+                  <input
+                    type="tel"
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    placeholder="Téléphone WhatsApp (ex: +221 77 ... / +222 ...)"
                     className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
                   />
                   <select
@@ -877,6 +1041,18 @@ export default function StorefrontClient({
                     {DELIVERY_CITIES.map((city) => (
                       <option key={city} value={city}>
                         {city}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={preferredPayment}
+                    onChange={(e) => setPreferredPayment(e.target.value)}
+                    aria-label="Moyen de paiement souhaité"
+                    className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+                  >
+                    {STOREFRONT_PAYMENT_CHOICES.map((m) => (
+                      <option key={m} value={m}>
+                        Paiement : {m}
                       </option>
                     ))}
                   </select>

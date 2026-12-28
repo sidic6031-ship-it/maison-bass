@@ -3,6 +3,8 @@ import { LayoutDashboard, ShoppingCart } from 'lucide-react'
 import { AppShell } from '@/components/app-shell'
 import {
   SalesHistoryClient,
+  type HistoryOrder,
+  type HistorySale,
   type HistorySaleItem,
 } from '@/components/historique/sales-history-client'
 import { DbOfflineBanner } from '@/components/db-offline-banner'
@@ -11,12 +13,12 @@ import prisma from '@/lib/prisma'
 
 export const dynamic = 'force-dynamic'
 
-function parseSaleItems(raw: unknown): HistorySaleItem[] {
-  if (Array.isArray(raw)) return raw
+function parseItems(raw: unknown): HistorySaleItem[] {
+  if (Array.isArray(raw)) return raw as HistorySaleItem[]
   if (typeof raw === 'string') {
     try {
       const parsed = JSON.parse(raw)
-      return Array.isArray(parsed) ? parsed : []
+      return Array.isArray(parsed) ? (parsed as HistorySaleItem[]) : []
     } catch {
       return []
     }
@@ -25,19 +27,52 @@ function parseSaleItems(raw: unknown): HistorySaleItem[] {
 }
 
 export default async function HistoryPage() {
-  const { data: sales, dbOffline } = await safeDbQuery(
-    () =>
-      prisma.sale.findMany({
-        orderBy: { createdAt: 'desc' },
-      }),
-    []
-  )
+  const [{ data: sales, dbOffline: salesOffline }, { data: orders, dbOffline: ordersOffline }] =
+    await Promise.all([
+      safeDbQuery(
+        () =>
+          prisma.sale.findMany({
+            orderBy: { createdAt: 'desc' },
+          }),
+        []
+      ),
+      safeDbQuery(
+        () =>
+          prisma.order.findMany({
+            orderBy: { createdAt: 'desc' },
+          }),
+        []
+      ),
+    ])
 
-  const formattedSales = sales.map((sale) => ({
+  const formattedSales: HistorySale[] = sales.map((sale) => ({
     id: sale.id,
     date: sale.createdAt.toISOString(),
     total: sale.total,
-    items: parseSaleItems(sale.items),
+    paymentMethod: sale.paymentMethod || 'Espèces',
+    source: sale.source === 'ONLINE' ? 'En ligne' : 'Caisse',
+    cashierName: sale.cashierName || null,
+    items: parseItems(sale.items),
+  }))
+
+  const formattedOrders: HistoryOrder[] = orders.map((order) => ({
+    id: order.id,
+    orderNumber: order.orderNumber,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    deliveryCity: order.deliveryCity,
+    currency: order.currency,
+    paymentMethod: order.paymentMethod,
+    status:
+      order.status === 'CONFIRMED' ||
+      order.status === 'DELIVERED' ||
+      order.status === 'CANCELLED'
+        ? order.status
+        : 'PENDING',
+    saleId: order.saleId,
+    total: order.total,
+    items: parseItems(order.items),
+    createdAt: order.createdAt.toISOString(),
   }))
 
   const headerActions = (
@@ -61,12 +96,12 @@ export default async function HistoryPage() {
 
   return (
     <AppShell
-      title="Historique des Ventes"
-      subtitle="Registre officiel MySQL, export comptable et réédition des reçus"
+      title="Historique & Commandes"
+      subtitle="Ventes encaissées, suivi des commandes en ligne et réédition des reçus"
       actions={headerActions}
     >
-      {dbOffline ? <DbOfflineBanner /> : null}
-      <SalesHistoryClient initialSales={formattedSales} />
+      {salesOffline || ordersOffline ? <DbOfflineBanner /> : null}
+      <SalesHistoryClient initialSales={formattedSales} initialOrders={formattedOrders} />
     </AppShell>
   )
 }

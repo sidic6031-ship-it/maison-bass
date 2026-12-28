@@ -1,6 +1,11 @@
 import Link from 'next/link'
 import Image from 'next/image'
+import prisma from '@/lib/prisma'
+import { safeDbQuery } from '@/lib/db-safe'
+import { inferCategory } from '@/lib/catalog'
 import { LandingHeader } from '@/components/landing/landing-header'
+
+export const dynamic = 'force-dynamic'
 import { FeaturedCollection } from '@/components/landing/featured-collection'
 import { ClubForm } from '@/components/landing/club-form'
 import { ManageCookiesButton } from '@/components/cookie-banner'
@@ -91,7 +96,25 @@ const clubBenefits = [
   'Offres réservées aux membres entre Dakar et Nouakchott',
 ]
 
-export default function AccueilPage() {
+export default async function AccueilPage() {
+  const { data: dbProducts } = await safeDbQuery(
+    () =>
+      prisma.product.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 12,
+      }),
+    []
+  )
+
+  const featuredProducts = dbProducts.map((p) => ({
+    id: p.id,
+    name: p.name,
+    category: inferCategory(p.name, p.description, p.category),
+    price: p.price,
+    stock: p.stock,
+    image: p.image_url || '/placeholder.svg',
+  }))
+
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <LandingHeader />
@@ -305,7 +328,7 @@ export default function AccueilPage() {
         </section>
 
         {/* 4. VITRINE INTERACTIVE DES PIÈCES PHARES */}
-        <FeaturedCollection />
+        <FeaturedCollection initialProducts={featuredProducts} />
 
         {/* 5. BLOC STORYTELLING SOMBRE "L'ESPRIT MAISON B.A.S.S." */}
         <section id="maison" className="scroll-mt-28 bg-sidebar text-sidebar-foreground">

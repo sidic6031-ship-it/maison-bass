@@ -4,6 +4,7 @@ import { AppShell } from '@/components/app-shell'
 import PosInterface from '@/components/caisse/pos-interface'
 import { DbOfflineBanner } from '@/components/db-offline-banner'
 import { safeDbQuery } from '@/lib/db-safe'
+import { inferCategory, parseVariants } from '@/lib/catalog'
 import prisma from '@/lib/prisma'
 
 export const dynamic = 'force-dynamic'
@@ -21,8 +22,10 @@ export default async function CaissePage() {
     id: p.id,
     name: p.name,
     description: p.description,
+    category: inferCategory(p.name, p.description, p.category),
     price: p.price,
     stock: p.stock,
+    variants: parseVariants(p.variants),
     image_url: p.image_url,
   }))
 
@@ -48,7 +51,7 @@ export default async function CaissePage() {
   return (
     <AppShell
       title="Point de Vente"
-      subtitle="Encaissement rapide avec mise à jour automatique du stock"
+      subtitle="Encaissement rapide avec variantes, Wave / Orange Money / Bankily et mise à jour du stock"
       actions={headerActions}
     >
       {dbOffline ? <DbOfflineBanner /> : null}

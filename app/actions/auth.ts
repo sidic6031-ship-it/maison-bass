@@ -98,6 +98,17 @@ export async function loginAction(email: string, mdp: string, role: string) {
       path: '/',
       maxAge: 60 * 60 * 24, // 1 jour
     })
+    cookieStore.set(
+      'session_user_name',
+      user.name || (user.role === 'admin' ? 'Administrateur' : 'Caissier'),
+      {
+        httpOnly: true,
+        secure: isHttps,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 60 * 24,
+      }
+    )
 
     return { success: true, userName: user.name || null }
   } catch (error) {
@@ -109,4 +120,5 @@ export async function loginAction(email: string, mdp: string, role: string) {
 export async function logoutAction() {
   const cookieStore = await cookies()
   cookieStore.delete('session_role')
+  cookieStore.delete('session_user_name')
 }
