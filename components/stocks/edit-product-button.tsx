@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Pencil, X } from 'lucide-react'
+import { Flame, Gift, Pencil, Ruler, X } from 'lucide-react'
 import { updateProductAction } from '@/app/actions/product'
 import {
   PRODUCT_CATEGORIES,
@@ -20,21 +20,53 @@ type Product = {
   purchasePrice?: number | null
   stock: number
   variants?: ProductVariant[]
+  isPreorder?: boolean
+  preorderEndDate?: string | null
+  allowCustomTailoring?: boolean
+  tailoringSurcharge?: number
+  bundleProductIds?: string[]
+  bundleDiscountPercent?: number
   image_url: string | null
+}
+
+function toDatetimeLocalValue(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`
 }
 
 export function EditProductButton({
   product,
   isAdmin = false,
+  catalogCandidates = [],
 }: {
   product: Product
   isAdmin?: boolean
+  catalogCandidates?: Array<{ id: string; name: string }>
 }) {
   const router = useRouter()
   const [isOpen, setIsOpen] = useState(false)
   const [error, setError] = useState('')
   const [variants, setVariants] = useState<ProductVariant[]>(product.variants ?? [])
   const [stockValue, setStockValue] = useState(String(product.stock))
+  const [isPreorder, setIsPreorder] = useState(Boolean(product.isPreorder))
+  const [preorderEndDate, setPreorderEndDate] = useState(
+    toDatetimeLocalValue(product.preorderEndDate)
+  )
+  const [allowCustomTailoring, setAllowCustomTailoring] = useState(
+    Boolean(product.allowCustomTailoring)
+  )
+  const [tailoringSurcharge, setTailoringSurcharge] = useState(
+    String(product.tailoringSurcharge ?? 0)
+  )
+  const [bundleIds, setBundleIds] = useState<string[]>(product.bundleProductIds ?? [])
+  const [bundleDiscountPercent, setBundleDiscountPercent] = useState(
+    String(product.bundleDiscountPercent ?? 10)
+  )
   const [isPending, startTransition] = useTransition()
 
   const hasVariants = variants.length > 0
@@ -45,8 +77,20 @@ export function EditProductButton({
   function handleOpen() {
     setVariants(product.variants ?? [])
     setStockValue(String(product.stock))
+    setIsPreorder(Boolean(product.isPreorder))
+    setPreorderEndDate(toDatetimeLocalValue(product.preorderEndDate))
+    setAllowCustomTailoring(Boolean(product.allowCustomTailoring))
+    setTailoringSurcharge(String(product.tailoringSurcharge ?? 0))
+    setBundleIds(product.bundleProductIds ?? [])
+    setBundleDiscountPercent(String(product.bundleDiscountPercent ?? 10))
     setError('')
     setIsOpen(true)
+  }
+
+  function toggleBundle(cid: string) {
+    setBundleIds((prev) =>
+      prev.includes(cid) ? prev.filter((item) => item !== cid) : [...prev, cid]
+    )
   }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -87,7 +131,7 @@ export function EditProductButton({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl"
           >
             <div className="mb-4 flex items-center justify-between">
               <h2
@@ -107,10 +151,13 @@ export function EditProductButton({
             </div>
 
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+              <input type="hidden" name="variants_json" value={JSON.stringify(variants)} />
+              <input type="hidden" name="bundle_ids_json" value={JSON.stringify(bundleIds)} />
+              <input type="hidden" name="isPreorder" value={String(isPreorder)} />
               <input
                 type="hidden"
-                name="variants_json"
-                value={JSON.stringify(variants)}
+                name="allowCustomTailoring"
+                value={String(allowCustomTailoring)}
               />
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -233,6 +280,107 @@ export function EditProductButton({
               </div>
 
               <VariantEditor variants={variants} onChange={setVariants} />
+
+              {/* OPTIONS PHASE 2 */}
+              <div className="grid gap-3 rounded-xl border border-border bg-muted/30 p-3.5 text-xs sm:grid-cols-2">
+                <div className="space-y-2">
+                  <label className="flex cursor-pointer items-center gap-2 font-semibold text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={allowCustomTailoring}
+                      onChange={(e) => setAllowCustomTailoring(e.target.checked)}
+                      className="size-4 accent-primary"
+                    />
+                    <Ruler className="size-3.5 text-primary" />
+                    Sur-mesure disponible
+                  </label>
+                  {allowCustomTailoring ? (
+                    <input
+                      name="tailoringSurcharge"
+                      type="number"
+                      min="0"
+                      value={tailoringSurcharge}
+                      onChange={(e) => setTailoringSurcharge(e.target.value)}
+                      placeholder="Supplément MRU"
+                      className="h-8 w-36 rounded-lg border border-input bg-background px-2 text-xs"
+                    />
+                  ) : (
+                    <input type="hidden" name="tailoringSurcharge" value="0" />
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <label className="flex cursor-pointer items-center gap-2 font-semibold text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={isPreorder}
+                      onChange={(e) => setIsPreorder(e.target.checked)}
+                      className="size-4 accent-primary"
+                    />
+                    <Flame className="size-3.5 text-amber-500" />
+                    Précommande / Drop
+                  </label>
+                  {isPreorder ? (
+                    <input
+                      name="preorderEndDate"
+                      type="datetime-local"
+                      value={preorderEndDate}
+                      onChange={(e) => setPreorderEndDate(e.target.value)}
+                      className="h-8 w-full rounded-lg border border-input bg-background px-2 text-xs"
+                    />
+                  ) : (
+                    <input type="hidden" name="preorderEndDate" value="" />
+                  )}
+                </div>
+
+                {catalogCandidates.length > 0 ? (
+                  <div className="space-y-2 border-t border-border pt-2.5 sm:col-span-2">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                        <Gift className="size-3.5 text-primary" />
+                        Pack « Compléter le look »
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className="text-muted-foreground">Remise % :</span>
+                        <input
+                          name="bundleDiscountPercent"
+                          type="number"
+                          min="0"
+                          max="50"
+                          value={bundleDiscountPercent}
+                          onChange={(e) => setBundleDiscountPercent(e.target.value)}
+                          className="h-7 w-12 rounded-md border border-input bg-background px-1.5 text-center font-semibold"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {catalogCandidates
+                        .filter((c) => c.id !== product.id)
+                        .slice(0, 10)
+                        .map((c) => {
+                          const on = bundleIds.includes(c.id)
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => toggleBundle(c.id)}
+                              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                                on
+                                  ? 'border-primary bg-primary text-primary-foreground'
+                                  : 'border-border bg-background text-muted-foreground'
+                              }`}
+                            >
+                              {on ? '✓ ' : '+ '}
+                              {c.name}
+                            </button>
+                          )
+                        })}
+                    </div>
+                  </div>
+                ) : (
+                  <input type="hidden" name="bundleDiscountPercent" value="10" />
+                )}
+              </div>
 
               <div className="flex flex-col gap-1.5">
                 <label

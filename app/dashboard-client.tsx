@@ -58,12 +58,16 @@ export default function DashboardClient({
   initialSales,
   initialProducts,
   pendingOrdersCount = 0,
+  submittedProofsCount = 0,
+  openCreditDebt = 0,
   isAdmin = false,
   dbOffline = false,
 }: {
   initialSales: SaleRecord[]
   initialProducts: ProductRecord[]
   pendingOrdersCount?: number
+  submittedProofsCount?: number
+  openCreditDebt?: number
   isAdmin?: boolean
   dbOffline?: boolean
 }) {
@@ -324,7 +328,25 @@ export default function DashboardClient({
     >
       {dbOffline ? <DbOfflineBanner /> : null}
       <div className="flex flex-col gap-6">
-        {/* Bandeau alerte commandes en ligne en attente */}
+        {/* Bandeaux alertes : commandes en attente, preuves Wave/Bankily & crédits clients */}
+        {submittedProofsCount > 0 ? (
+          <Link
+            href="/historique"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-500/35 bg-sky-500/10 px-4 py-3 text-sm transition-colors hover:bg-sky-500/15"
+          >
+            <div className="flex items-center gap-2.5">
+              <Smartphone className="size-4.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+              <span className="font-medium text-foreground">
+                <strong className="text-sky-700 dark:text-sky-300">
+                  {submittedProofsCount} preuve{submittedProofsCount > 1 ? 's' : ''} Wave / Bankily
+                </strong>{' '}
+                soumise{submittedProofsCount > 1 ? 's' : ''} par des clients — à valider en caisse
+              </span>
+            </div>
+            <Badge className="bg-sky-600 text-white">Vérifier dans Historique →</Badge>
+          </Link>
+        ) : null}
+
         {pendingOrdersCount > 0 ? (
           <Link
             href="/historique"
@@ -340,6 +362,19 @@ export default function DashboardClient({
               </span>
             </div>
             <Badge className="bg-amber-500 text-white">Traiter dans Historique →</Badge>
+          </Link>
+        ) : null}
+
+        {openCreditDebt > 0 ? (
+          <Link
+            href="/clients"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-sm transition-colors hover:border-primary/40"
+          >
+            <span className="font-medium text-foreground">
+              Crédits Boutique à recouvrer :{' '}
+              <strong className="text-primary">{formatPrice(openCreditDebt, currency)}</strong>
+            </span>
+            <Badge variant="outline">Relancer / Encaisser dans Clients →</Badge>
           </Link>
         ) : null}
 

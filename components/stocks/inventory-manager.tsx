@@ -37,6 +37,12 @@ export interface InventoryProduct {
   purchasePrice: number | null
   stock: number
   variants: ProductVariant[]
+  isPreorder?: boolean
+  preorderEndDate?: string | null
+  allowCustomTailoring?: boolean
+  tailoringSurcharge?: number
+  bundleProductIds?: string[]
+  bundleDiscountPercent?: number
   image_url: string | null
 }
 
@@ -162,6 +168,11 @@ export function InventoryManager({
       }
     })
   }
+
+  const catalogCandidates = useMemo(
+    () => initialProducts.map((p) => ({ id: p.id, name: p.name })),
+    [initialProducts]
+  )
 
   const filterChips: Array<{ id: StatusFilter; label: string; count: number }> = [
     { id: 'all', label: 'Tous', count: stats.totalSkus },
@@ -463,7 +474,9 @@ export function InventoryManager({
             </div>
           </div>
 
-          {showAddForm ? <AddProductForm isAdmin={isAdmin} /> : null}
+          {showAddForm ? (
+            <AddProductForm isAdmin={isAdmin} catalogCandidates={catalogCandidates} />
+          ) : null}
 
           {/* 3. TABLEAU D'INVENTAIRE */}
           <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
@@ -532,11 +545,21 @@ export function InventoryManager({
                           </td>
 
                           <td className="px-4 py-3">
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <p className="font-semibold text-foreground">{product.name}</p>
                               <Badge variant="secondary" className="text-[10px]">
                                 {product.category}
                               </Badge>
+                              {product.isPreorder ? (
+                                <Badge className="bg-amber-500/15 text-[10px] text-amber-700 dark:text-amber-300">
+                                  Drop
+                                </Badge>
+                              ) : null}
+                              {product.allowCustomTailoring ? (
+                                <Badge className="bg-primary/15 text-[10px] text-primary">
+                                  Sur-mesure
+                                </Badge>
+                              ) : null}
                             </div>
                             <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
                               {product.description || 'Sans description'}
@@ -647,7 +670,11 @@ export function InventoryManager({
 
                           <td className="px-4 py-3 text-right">
                             <div className="flex justify-end gap-1">
-                              <EditProductButton product={product} isAdmin={isAdmin} />
+                              <EditProductButton
+                                product={product}
+                                isAdmin={isAdmin}
+                                catalogCandidates={catalogCandidates}
+                              />
                               <DeleteProductButton id={product.id} />
                             </div>
                           </td>

@@ -9,32 +9,43 @@ datasource db {
 
 // Table Gérant / Boutique
 model Shop {
-  id        String    @id @default(uuid())
-  name      String
-  whatsapp  String?
-  message   String?
-  currency  String    @default("XOF")
-  products  Product[]
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id                  String    @id @default(uuid())
+  name                String
+  whatsapp            String?
+  message             String?
+  currency            String    @default("XOF")
+  waveNumber          String?
+  wavePaymentLink     String?
+  bankilyPhone        String?
+  bankilyMerchantCode String?
+  orangeMoneyNumber   String?
+  products            Product[]
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 }
 
 // Table Produits
 model Product {
-  id            String     @id @default(uuid())
-  name          String
-  description   String?
-  category      String     @default("Mode")
-  price         Float
-  purchasePrice Float?
-  stock         Int        @default(0)
-  variants      Json?      // Tableau [{ label: string, stock: number }]
-  image_url     String?
-  shopId        String
-  shop          Shop       @relation(fields: [shopId], references: [id])
-  movements     Movement[]
-  createdAt     DateTime   @default(now())
-  updatedAt     DateTime   @updatedAt
+  id                   String     @id @default(uuid())
+  name                 String
+  description          String?
+  category             String     @default("Mode")
+  price                Float
+  purchasePrice        Float?
+  stock                Int        @default(0)
+  variants             Json?      // Tableau [{ label: string, stock: number }]
+  isPreorder           Boolean    @default(false)
+  preorderEndDate      DateTime?
+  allowCustomTailoring Boolean    @default(false)
+  tailoringSurcharge   Float      @default(0)
+  bundleProductIds     Json?      // IDs des produits conseillés pour "Compléter le look"
+  bundleDiscountPercent Int       @default(10)
+  image_url            String?
+  shopId               String
+  shop                 Shop       @relation(fields: [shopId], references: [id])
+  movements            Movement[]
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
 }
 
 // Table Historique / Mouvements de stock
@@ -59,32 +70,85 @@ model User {
   updatedAt DateTime @updatedAt
 }
 
-// Ventes officielles encaissées (Caisse POS & Commandes en ligne confirmées)
-model Sale {
-  id            String   @id @default(cuid())
-  total         Float
-  costTotal     Float?
-  paymentMethod String   @default("Espèces")
-  source        String   @default("POS") // "POS" ou "ONLINE"
-  cashierName   String?
-  items         Json     // Résumé du panier [{ id, name, category?, price, purchasePrice?, quantity, variant? }]
-  createdAt     DateTime @default(now())
+// CRM Clients, Mensurations Sur-mesure & Crédit Boutique
+model Customer {
+  id            String               @id @default(cuid())
+  phone         String               @unique
+  name          String
+  city          String?
+  measurements  Json?                // { shoulders, chest, waist, length, sleeve, styleNote }
+  creditBalance Float                @default(0) // Avoir boutique en MRU
+  debtBalance   Float                @default(0) // Crédit boutique / solde dû en MRU
+  totalSpent    Float                @default(0)
+  notes         String?
+  sales         Sale[]
+  orders        Order[]
+  payments      PaymentTransaction[]
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
 }
 
-// Commandes passées depuis la vitrine /boutique (WhatsApp)
-model Order {
-  id            String   @id @default(cuid())
-  orderNumber   String   @unique
-  customerName  String
-  customerPhone String?
-  deliveryCity  String
-  currency      String   @default("MRU")
-  items         Json
+// Ventes officielles encaissées (Caisse POS & Commandes en ligne confirmées)
+model Sale {
+  id            String               @id @default(cuid())
   total         Float
-  paymentMethod String   @default("WhatsApp")
-  status        String   @default("PENDING") // PENDING, CONFIRMED, DELIVERED, CANCELLED
-  saleId        String?
-  notes         String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  costTotal     Float?
+  amountPaid    Float?               // Si null, considéré totalement réglé (total)
+  paymentStatus String               @default("PAID") // "PAID", "PARTIAL", "UNPAID"
+  dueDate       DateTime?
+  paymentMethod String               @default("Espèces")
+  source        String               @default("POS") // "POS" ou "ONLINE"
+  cashierName   String?
+  customerId    String?
+  customer      Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items         Json                 // Résumé du panier
+  payments      PaymentTransaction[]
+  createdAt     DateTime             @default(now())
+}
+
+// Commandes passées depuis la vitrine /boutique (Wave, Bankily ou WhatsApp)
+model Order {
+  id               String               @id @default(cuid())
+  orderNumber      String               @unique
+  customerName     String
+  customerPhone    String?
+  customerId       String?
+  customer         Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  deliveryCity     String
+  currency         String               @default("MRU")
+  items            Json
+  total            Float
+  amountPaid       Float                @default(0)
+  paymentMethod    String               @default("WhatsApp")
+  paymentStatus    String               @default("UNPAID") // "UNPAID", "SUBMITTED", "PARTIAL", "PAID", "FAILED"
+  paymentProvider  String?              // "WAVE_API", "WAVE_MANUAL", "MOOSYL_API", "BANKILY_MANUAL", "WHATSAPP"
+  providerSessionId String?
+  paymentReference String?
+  status           String               @default("PENDING") // PENDING, CONFIRMED, DELIVERED, CANCELLED
+  saleId           String?
+  tailoringDetails Json?                // Mensurations & coupe sur-mesure si applicable
+  notes            String?
+  payments         PaymentTransaction[]
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+}
+
+// Journal des transactions de paiement (Wave, Bankily, Tranches Crédit Boutique)
+model PaymentTransaction {
+  id          String    @id @default(cuid())
+  amount      Float
+  currency    String    @default("XOF")
+  provider    String    // "WAVE_API", "WAVE_MANUAL", "MOOSYL_API", "BANKILY_MANUAL", "CASH", "ORANGE_MONEY", "CARTE"
+  status      String    @default("PENDING") // "PENDING", "SUBMITTED", "COMPLETED", "FAILED"
+  externalRef String?
+  checkoutUrl String?
+  rawPayload  Json?
+  orderId     String?
+  order       Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  saleId      String?
+  sale        Sale?     @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  customerId  String?
+  customer    Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 }

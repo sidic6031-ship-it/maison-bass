@@ -11,6 +11,11 @@ const shopSchema = z.object({
   whatsapp: z.string().min(6, { message: 'Le numéro WhatsApp semble invalide.' }),
   message: z.string().min(4, { message: 'Le message d’introduction est trop court.' }),
   currency: z.enum(['XOF', 'MRU']),
+  waveNumber: z.string().optional(),
+  wavePaymentLink: z.string().optional(),
+  bankilyPhone: z.string().optional(),
+  bankilyMerchantCode: z.string().optional(),
+  orangeMoneyNumber: z.string().optional(),
 })
 
 const passwordSchema = z.object({
@@ -22,13 +27,18 @@ const passwordSchema = z.object({
 })
 
 /**
- * Enregistre la configuration de la boutique et des commandes WhatsApp en base MySQL.
+ * Enregistre la configuration de la boutique, WhatsApp, Wave et Bankily en base Postgres.
  */
 export async function updateShopSettingsAction(input: {
   name: string
   whatsapp: string
   message: string
   currency: string
+  waveNumber?: string
+  wavePaymentLink?: string
+  bankilyPhone?: string
+  bankilyMerchantCode?: string
+  orangeMoneyNumber?: string
 }) {
   const sessionRole = (await cookies()).get('session_role')?.value
   if (sessionRole !== 'admin' && sessionRole !== 'caissier') {
@@ -40,6 +50,11 @@ export async function updateShopSettingsAction(input: {
     whatsapp: input.whatsapp.replace(/\s+/g, '').trim(),
     message: input.message.trim(),
     currency: input.currency,
+    waveNumber: (input.waveNumber || '').replace(/\s+/g, '').trim(),
+    wavePaymentLink: (input.wavePaymentLink || '').trim(),
+    bankilyPhone: (input.bankilyPhone || '').replace(/\s+/g, '').trim(),
+    bankilyMerchantCode: (input.bankilyMerchantCode || '').trim(),
+    orangeMoneyNumber: (input.orangeMoneyNumber || '').replace(/\s+/g, '').trim(),
   })
 
   if (!parsed.success) {
@@ -49,42 +64,42 @@ export async function updateShopSettingsAction(input: {
   const clean = parsed.data
 
   try {
+    const dataPayload = {
+      name: clean.name,
+      whatsapp: clean.whatsapp,
+      message: clean.message,
+      currency: clean.currency,
+      waveNumber: clean.waveNumber || null,
+      wavePaymentLink: clean.wavePaymentLink || null,
+      bankilyPhone: clean.bankilyPhone || null,
+      bankilyMerchantCode: clean.bankilyMerchantCode || null,
+      orangeMoneyNumber: clean.orangeMoneyNumber || null,
+    }
+
     const existing = await prisma.shop.findFirst()
     if (existing) {
       await prisma.shop.update({
         where: { id: existing.id },
-        data: {
-          name: clean.name,
-          whatsapp: clean.whatsapp,
-          message: clean.message,
-          currency: clean.currency,
-        },
+        data: dataPayload,
       })
     } else {
       await prisma.shop.create({
-        data: {
-          name: clean.name,
-          whatsapp: clean.whatsapp,
-          message: clean.message,
-          currency: clean.currency,
-        },
+        data: dataPayload,
       })
     }
 
     revalidatePath('/parametres')
     revalidatePath('/boutique')
     revalidatePath('/accueil')
+    revalidatePath('/caisse')
 
     return { success: true }
   } catch (error) {
     console.error('Erreur mise à jour boutique:', error)
-    return { success: false, error: 'Impossible de sauvegarder dans MySQL.' }
+    return { success: false, error: 'Impossible de sauvegarder dans la base.' }
   }
 }
 
-/**
- * Permet à un utilisateur connecté de changer son mot de passe après vérification de l'ancien.
- */
 export async function changePasswordAction(input: {
   email: string
   currentPassword: string
@@ -113,7 +128,6 @@ export async function changePasswordAction(input: {
       return { success: false, error: 'Compte utilisateur introuvable.' }
     }
 
-    // Un caissier ne peut modifier que son propre rôle (pas le mot de passe admin)
     if (sessionRole !== 'admin' && user.role !== sessionRole) {
       return { success: false, error: 'Seul un administrateur peut modifier ce compte.' }
     }

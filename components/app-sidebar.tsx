@@ -2,13 +2,22 @@
 
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation' // Ajout de useRouter
-import { LayoutDashboard, ShoppingCart, Package, Settings, LogOut, History } from 'lucide-react'
+import {
+  LayoutDashboard,
+  ShoppingCart,
+  Package,
+  Settings,
+  LogOut,
+  History,
+  Users,
+} from 'lucide-react'
 import { logoutAction } from '@/app/actions/auth' // Import de ton action de déconnexion
 
 const navItems = [
   { href: '/', label: 'Tableau de bord', icon: LayoutDashboard },
   { href: '/caisse', label: 'Caisse', icon: ShoppingCart },
   { href: '/stocks', label: 'Inventaire', icon: Package },
+  { href: '/clients', label: 'Clients & Crédits', icon: Users },
   { href: '/historique', label: 'Historique', icon: History },
 ]
 

@@ -11,6 +11,9 @@ import {
   ImageIcon,
   Layers,
   TrendingUp,
+  Ruler,
+  Flame,
+  Gift,
 } from 'lucide-react'
 import { addProductAction } from '@/app/actions/product'
 import {
@@ -20,7 +23,18 @@ import {
 } from '@/lib/catalog'
 import { VariantEditor } from '@/components/stocks/variant-editor'
 
-export function AddProductForm({ isAdmin = false }: { isAdmin?: boolean }) {
+export interface BundleCandidate {
+  id: string
+  name: string
+}
+
+export function AddProductForm({
+  isAdmin = false,
+  catalogCandidates = [],
+}: {
+  isAdmin?: boolean
+  catalogCandidates?: BundleCandidate[]
+}) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const [error, setError] = useState('')
@@ -35,6 +49,14 @@ export function AddProductForm({ isAdmin = false }: { isAdmin?: boolean }) {
   const [imageUrl, setImageUrl] = useState('')
   const [variants, setVariants] = useState<ProductVariant[]>([])
 
+  // Options Phase 2 (Sur-mesure, Précommande, Packs)
+  const [allowCustomTailoring, setAllowCustomTailoring] = useState(false)
+  const [tailoringSurcharge, setTailoringSurcharge] = useState('1200')
+  const [isPreorder, setIsPreorder] = useState(false)
+  const [preorderEndDate, setPreorderEndDate] = useState('')
+  const [bundleIds, setBundleIds] = useState<string[]>([])
+  const [bundleDiscountPercent, setBundleDiscountPercent] = useState('10')
+
   const hasVariants = variants.length > 0
   const effectiveStock = hasVariants
     ? resolveStockWithVariants(Number(stock) || 0, variants)
@@ -46,6 +68,12 @@ export function AddProductForm({ isAdmin = false }: { isAdmin?: boolean }) {
     isAdmin && !Number.isNaN(costNum) && purchasePrice.trim() !== '' && sellNum > 0
       ? sellNum - costNum
       : null
+
+  function toggleBundleCandidate(id: string) {
+    setBundleIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -63,6 +91,12 @@ export function AddProductForm({ isAdmin = false }: { isAdmin?: boolean }) {
           category,
           purchasePrice: isAdmin ? purchasePrice : null,
           variantsJson: hasVariants ? JSON.stringify(variants) : null,
+          isPreorder,
+          preorderEndDate: preorderEndDate || null,
+          allowCustomTailoring,
+          tailoringSurcharge: allowCustomTailoring ? tailoringSurcharge : 0,
+          bundleProductIds: bundleIds,
+          bundleDiscountPercent: Number(bundleDiscountPercent) || 10,
         }
       )
 
@@ -77,6 +111,10 @@ export function AddProductForm({ isAdmin = false }: { isAdmin?: boolean }) {
         setDescription('')
         setImageUrl('')
         setVariants([])
+        setAllowCustomTailoring(false)
+        setIsPreorder(false)
+        setPreorderEndDate('')
+        setBundleIds([])
         router.refresh()
         setTimeout(() => setSuccess(false), 3000)
       }
@@ -223,6 +261,106 @@ export function AddProductForm({ isAdmin = false }: { isAdmin?: boolean }) {
 
           <div className="flex flex-col gap-1.5 md:col-span-2">
             <VariantEditor variants={variants} onChange={setVariants} />
+          </div>
+
+          {/* OPTIONS GROWTH PHASE 2 : SUR-MESURE, PRÉCOMMANDE & PACK */}
+          <div className="grid gap-4 rounded-xl border border-border bg-muted/30 p-4 md:col-span-2 md:grid-cols-2">
+            <div className="space-y-2.5">
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-foreground">
+                <input
+                  type="checkbox"
+                  checked={allowCustomTailoring}
+                  onChange={(e) => setAllowCustomTailoring(e.target.checked)}
+                  className="size-4 rounded border-input accent-primary"
+                />
+                <Ruler className="size-3.5 text-primary" aria-hidden="true" />
+                Autoriser confection Sur-mesure (Bazin / Robes)
+              </label>
+
+              {allowCustomTailoring ? (
+                <div className="pl-6">
+                  <label className="block text-[11px] text-muted-foreground">
+                    Supplément couture / broderie (base MRU)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={tailoringSurcharge}
+                    onChange={(e) => setTailoringSurcharge(e.target.value)}
+                    className="mt-1 h-8 w-36 rounded-lg border border-input bg-background px-2.5 text-xs font-semibold"
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            <div className="space-y-2.5">
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-foreground">
+                <input
+                  type="checkbox"
+                  checked={isPreorder}
+                  onChange={(e) => setIsPreorder(e.target.checked)}
+                  className="size-4 rounded border-input accent-primary"
+                />
+                <Flame className="size-3.5 text-amber-500" aria-hidden="true" />
+                Mode Précommande / Drop (compte à rebours)
+              </label>
+
+              {isPreorder ? (
+                <div className="pl-6">
+                  <label className="block text-[11px] text-muted-foreground">
+                    Date de fin du Drop (optionnel)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={preorderEndDate}
+                    onChange={(e) => setPreorderEndDate(e.target.value)}
+                    className="mt-1 h-8 rounded-lg border border-input bg-background px-2.5 text-xs"
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            {catalogCandidates.length > 0 ? (
+              <div className="space-y-2 border-t border-border pt-3 md:col-span-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <Gift className="size-3.5 text-primary" aria-hidden="true" />
+                    Articles suggérés « Compléter le look »
+                  </span>
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-muted-foreground">Remise pack % :</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      value={bundleDiscountPercent}
+                      onChange={(e) => setBundleDiscountPercent(e.target.value)}
+                      className="h-7 w-14 rounded-lg border border-input bg-background px-2 text-center text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {catalogCandidates.slice(0, 10).map((cand) => {
+                    const checked = bundleIds.includes(cand.id)
+                    return (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        onClick={() => toggleBundleCandidate(cand.id)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          checked
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {checked ? '✓ ' : '+ '}
+                        {cand.name}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="flex flex-col gap-1.5 md:col-span-2">

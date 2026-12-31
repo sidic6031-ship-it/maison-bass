@@ -4,9 +4,11 @@ import { cookies } from 'next/headers'
 import { z } from 'zod'
 import prisma from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
+import type { Prisma } from '@prisma/client'
 import {
   applyVariantDelta,
   inferCategory,
+  parseBundleProductIds,
   parseVariants,
   PRODUCT_CATEGORIES,
   resolveStockWithVariants,
@@ -33,6 +35,7 @@ function revalidateCatalogPaths() {
   revalidatePath('/stocks')
   revalidatePath('/caisse')
   revalidatePath('/boutique')
+  revalidatePath('/accueil')
   revalidatePath('/')
 }
 
@@ -54,6 +57,12 @@ export async function addProductAction(
     category?: string
     purchasePrice?: string | number | null
     variantsJson?: string | null
+    isPreorder?: boolean
+    preorderEndDate?: string | null
+    allowCustomTailoring?: boolean
+    tailoringSurcharge?: string | number | null
+    bundleProductIds?: string[]
+    bundleDiscountPercent?: number
   }
 ) {
   const role = await getStaffRole()
@@ -90,6 +99,15 @@ export async function addProductAction(
       ? Number(rawCost)
       : null
 
+  const preorderDateObj =
+    options?.isPreorder && options?.preorderEndDate
+      ? new Date(options.preorderEndDate)
+      : null
+
+  const bundleIds = Array.isArray(options?.bundleProductIds)
+    ? options.bundleProductIds.filter(Boolean)
+    : []
+
   try {
     await prisma.$transaction(async (tx) => {
       let shop = await tx.shop.findFirst()
@@ -113,6 +131,19 @@ export async function addProductAction(
           purchasePrice: finalPurchasePrice,
           stock: finalStock,
           variants: parsedVariants.length > 0 ? toVariantsJson(parsedVariants) : undefined,
+          isPreorder: Boolean(options?.isPreorder),
+          preorderEndDate:
+            preorderDateObj && !Number.isNaN(preorderDateObj.getTime())
+              ? preorderDateObj
+              : null,
+          allowCustomTailoring: Boolean(options?.allowCustomTailoring),
+          tailoringSurcharge: Math.max(0, Number(options?.tailoringSurcharge || 0)),
+          bundleProductIds:
+            bundleIds.length > 0 ? (bundleIds as Prisma.InputJsonValue) : undefined,
+          bundleDiscountPercent: Math.min(
+            50,
+            Math.max(0, Math.round(Number(options?.bundleDiscountPercent ?? 10)))
+          ),
           image_url: cleanData.image_url?.trim() || null,
           shopId: shop.id,
         },
@@ -242,6 +273,23 @@ export async function updateProductAction(id: string, formData: FormData) {
     const rawVariantsJson = formData.get('variants_json')
     const rawPurchasePrice = formData.get('purchasePrice')
 
+    const isPreorder = formData.get('isPreorder') === 'true'
+    const rawPreorderEnd = String(formData.get('preorderEndDate') || '').trim()
+    const preorderDateObj = isPreorder && rawPreorderEnd ? new Date(rawPreorderEnd) : null
+    const allowCustomTailoring = formData.get('allowCustomTailoring') === 'true'
+    const tailoringSurcharge = Math.max(
+      0,
+      parseFloat(String(formData.get('tailoringSurcharge') || '0')) || 0
+    )
+    const rawBundlesJson = formData.get('bundle_ids_json')
+    const bundleIds = parseBundleProductIds(rawBundlesJson ? String(rawBundlesJson) : null).filter(
+      (bid) => bid !== id
+    )
+    const bundleDiscountPercent = Math.min(
+      50,
+      Math.max(0, parseInt(String(formData.get('bundleDiscountPercent') || '10'), 10) || 10)
+    )
+
     if (name.length < 2) {
       return { success: false, error: 'Le nom doit contenir au moins 2 caractères.' }
     }
@@ -284,6 +332,15 @@ export async function updateProductAction(id: string, formData: FormData) {
           ...(purchasePriceUpdate !== undefined ? { purchasePrice: purchasePriceUpdate } : {}),
           stock: finalStock,
           variants: parsedVariants.length > 0 ? toVariantsJson(parsedVariants) : [],
+          isPreorder,
+          preorderEndDate:
+            preorderDateObj && !Number.isNaN(preorderDateObj.getTime())
+              ? preorderDateObj
+              : null,
+          allowCustomTailoring,
+          tailoringSurcharge,
+          bundleProductIds: bundleIds as Prisma.InputJsonValue,
+          bundleDiscountPercent,
           image_url: image_url || null,
         },
       })

@@ -9,7 +9,7 @@ import {
 } from '@/components/stocks/inventory-manager'
 import { DbOfflineBanner } from '@/components/db-offline-banner'
 import { safeDbQuery } from '@/lib/db-safe'
-import { inferCategory, parseVariants } from '@/lib/catalog'
+import { inferCategory, parseBundleProductIds, parseVariants } from '@/lib/catalog'
 import prisma from '@/lib/prisma'
 
 export const dynamic = 'force-dynamic'
@@ -51,6 +51,12 @@ export default async function StocksPage() {
     purchasePrice: isAdmin ? p.purchasePrice : null,
     stock: p.stock,
     variants: parseVariants(p.variants),
+    isPreorder: p.isPreorder,
+    preorderEndDate: p.preorderEndDate ? p.preorderEndDate.toISOString() : null,
+    allowCustomTailoring: p.allowCustomTailoring,
+    tailoringSurcharge: p.tailoringSurcharge,
+    bundleProductIds: parseBundleProductIds(p.bundleProductIds),
+    bundleDiscountPercent: p.bundleDiscountPercent,
     image_url: p.image_url,
   }))
 

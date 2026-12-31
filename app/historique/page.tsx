@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { LayoutDashboard, ShoppingCart } from 'lucide-react'
+import { LayoutDashboard, ShoppingCart, Users } from 'lucide-react'
 import { AppShell } from '@/components/app-shell'
 import {
   SalesHistoryClient,
@@ -9,6 +9,7 @@ import {
 } from '@/components/historique/sales-history-client'
 import { DbOfflineBanner } from '@/components/db-offline-banner'
 import { safeDbQuery } from '@/lib/db-safe'
+import { parseMeasurements } from '@/lib/catalog'
 import prisma from '@/lib/prisma'
 
 export const dynamic = 'force-dynamic'
@@ -49,6 +50,8 @@ export default async function HistoryPage() {
     id: sale.id,
     date: sale.createdAt.toISOString(),
     total: sale.total,
+    amountPaid: sale.amountPaid ?? sale.total,
+    paymentStatus: sale.paymentStatus || 'PAID',
     paymentMethod: sale.paymentMethod || 'Espèces',
     source: sale.source === 'ONLINE' ? 'En ligne' : 'Caisse',
     cashierName: sale.cashierName || null,
@@ -63,6 +66,10 @@ export default async function HistoryPage() {
     deliveryCity: order.deliveryCity,
     currency: order.currency,
     paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus || 'UNPAID',
+    paymentReference: order.paymentReference || null,
+    amountPaid: order.amountPaid ?? 0,
+    tailoringDetails: parseMeasurements(order.tailoringDetails),
     status:
       order.status === 'CONFIRMED' ||
       order.status === 'DELIVERED' ||
@@ -77,6 +84,13 @@ export default async function HistoryPage() {
 
   const headerActions = (
     <div className="hidden items-center gap-2 sm:flex">
+      <Link
+        href="/clients"
+        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+      >
+        <Users className="size-3.5" aria-hidden="true" />
+        Clients &amp; Crédits
+      </Link>
       <Link
         href="/caisse"
         className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
@@ -97,7 +111,7 @@ export default async function HistoryPage() {
   return (
     <AppShell
       title="Historique & Commandes"
-      subtitle="Ventes encaissées, suivi des commandes en ligne et réédition des reçus"
+      subtitle="Ventes encaissées, paiements Wave / Bankily et suivi des commandes en ligne"
       actions={headerActions}
     >
       {salesOffline || ordersOffline ? <DbOfflineBanner /> : null}

@@ -2,18 +2,24 @@
 
 import prisma from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
+import type { Prisma } from '@prisma/client'
 import {
   applyVariantDelta,
   inferCategory,
+  normalizePhone,
+  parseBundleProductIds,
+  parseMeasurements,
   parseVariants,
   resolveStockWithVariants,
   toVariantsJson,
+  type TailoringMeasurements,
 } from '@/lib/catalog'
 
 export interface StorefrontOrderItemInput {
   id: string | number
   qty: number
   variant?: string | null
+  isCustomTailoring?: boolean
 }
 
 export interface StorefrontOrderPayload {
@@ -23,6 +29,7 @@ export interface StorefrontOrderPayload {
   deliveryCity?: string
   currency?: 'MRU' | 'FCFA'
   paymentMethod?: string
+  tailoringDetails?: TailoringMeasurements | null
 }
 
 function generateOrderNumber(): string {
@@ -44,15 +51,46 @@ export async function processOrder(
   }
 
   const customerName = (normalizedPayload.customerName || '').trim() || 'Client Boutique'
-  const customerPhone = (normalizedPayload.customerPhone || '').trim() || null
+  const rawPhone = (normalizedPayload.customerPhone || '').trim()
+  const cleanPhone = rawPhone ? normalizePhone(rawPhone) : ''
   const deliveryCity = (normalizedPayload.deliveryCity || '').trim() || 'Dakar'
   const currency = normalizedPayload.currency === 'FCFA' ? 'FCFA' : 'MRU'
   const paymentMethod = (normalizedPayload.paymentMethod || '').trim() || 'WhatsApp'
+  const cleanMeasurements = parseMeasurements(normalizedPayload.tailoringDetails)
 
   try {
     const orderRecord = await prisma.$transaction(async (tx) => {
       const orderNumber = generateOrderNumber()
-      let computedTotal = 0
+      let subtotal = 0
+
+      // Pré-charger les produits du panier pour vérifier les stocks et détecter d'éventuels packs
+      const cartProductIds = new Set(items.map((it) => String(it.id)))
+      const dbProductsMap = new Map<string, Awaited<ReturnType<typeof tx.product.findUnique>>>()
+
+      for (const id of cartProductIds) {
+        const p = await tx.product.findUnique({ where: { id } })
+        if (!p) {
+          throw new Error(`Produit introuvable (ID: ${id})`)
+        }
+        dbProductsMap.set(id, p)
+      }
+
+      // Déterminer les articles éligibles à une remise pack ("Compléter le look")
+      const bundleDiscountMap = new Map<string, number>()
+      for (const p of dbProductsMap.values()) {
+        if (!p) continue
+        const linked = parseBundleProductIds(p.bundleProductIds)
+        const discountPct = Math.min(50, Math.max(0, p.bundleDiscountPercent || 0))
+        if (discountPct <= 0) continue
+        for (const companionId of linked) {
+          if (cartProductIds.has(companionId) && companionId !== p.id) {
+            bundleDiscountMap.set(
+              companionId,
+              Math.max(bundleDiscountMap.get(companionId) ?? 0, discountPct)
+            )
+          }
+        }
+      }
 
       const verifiedItems: Array<{
         id: string
@@ -61,6 +99,10 @@ export async function processOrder(
         variant: string | null
         price: number
         purchasePrice: number | null
+        isCustomTailoring: boolean
+        tailoringSurcharge: number
+        bundleDiscountPercent: number
+        isPreorder: boolean
         qty: number
         quantity: number
       }> = []
@@ -76,70 +118,138 @@ export async function processOrder(
         const product = await tx.product.findUnique({
           where: { id: productId },
         })
-
         if (!product) {
           throw new Error(`Produit introuvable (ID: ${productId})`)
         }
 
         const currentVariants = parseVariants(product.variants)
-        let nextVariants = currentVariants
-        let nextStock = product.stock - qty
+        const isPreorder = Boolean(product.isPreorder)
 
         if (currentVariants.length > 0) {
-          nextVariants = applyVariantDelta(
-            currentVariants,
-            item.variant,
-            -qty,
-            product.name
-          )
-          nextStock = resolveStockWithVariants(nextStock, nextVariants)
-        } else if (product.stock < qty) {
+          // Si précommande et stock variante insuffisant, décrémenter jusqu'à 0 sans bloquer
+          const targetLabel = (item.variant || '').trim()
+          const targetVariant = targetLabel
+            ? currentVariants.find((v) => v.label.toLowerCase() === targetLabel.toLowerCase())
+            : currentVariants.find((v) => v.stock >= qty) || currentVariants[0]
+
+          if (isPreorder && targetVariant && targetVariant.stock < qty) {
+            const nextVariants = currentVariants.map((v) =>
+              v.label === targetVariant.label ? { ...v, stock: Math.max(0, v.stock - qty) } : v
+            )
+            const nextStock = resolveStockWithVariants(0, nextVariants)
+            await tx.product.update({
+              where: { id: productId },
+              data: { stock: nextStock, variants: toVariantsJson(nextVariants) },
+            })
+          } else {
+            const nextVariants = applyVariantDelta(
+              currentVariants,
+              item.variant,
+              -qty,
+              product.name
+            )
+            const nextStock = resolveStockWithVariants(product.stock - qty, nextVariants)
+            await tx.product.update({
+              where: { id: productId },
+              data: { stock: nextStock, variants: toVariantsJson(nextVariants) },
+            })
+          }
+        } else if (product.stock >= qty) {
+          await tx.product.update({
+            where: { id: productId },
+            data: { stock: product.stock - qty },
+          })
+        } else if (isPreorder) {
+          await tx.product.update({
+            where: { id: productId },
+            data: { stock: 0 },
+          })
+        } else {
           throw new Error(
             `Stock insuffisant pour ${product.name} (${product.stock} disponible(s)).`
           )
         }
 
-        await tx.product.update({
-          where: { id: productId },
-          data: {
-            stock: nextStock,
-            ...(currentVariants.length > 0 ? { variants: toVariantsJson(nextVariants) } : {}),
-          },
-        })
+        const customRequested =
+          Boolean(item.isCustomTailoring) && Boolean(product.allowCustomTailoring)
+        const surcharge = customRequested ? Math.max(0, product.tailoringSurcharge || 0) : 0
+        const packDiscount = bundleDiscountMap.get(product.id) ?? 0
+        const discountedUnitPrice =
+          packDiscount > 0
+            ? Math.round(product.price * (1 - packDiscount / 100))
+            : product.price
+        const finalUnitTotal = discountedUnitPrice + surcharge
 
         await tx.movement.create({
           data: {
             type: 'OUT',
             quantity: qty,
-            reason: `Commande en ligne #${orderNumber}${item.variant ? ` (${item.variant})` : ''}`,
+            reason: `${isPreorder ? 'Précommande' : 'Commande en ligne'} #${orderNumber}${
+              item.variant ? ` (${item.variant})` : ''
+            }${customRequested ? ' • Sur-mesure' : ''}`,
             productId: product.id,
           },
         })
 
-        computedTotal += product.price * qty
+        subtotal += finalUnitTotal * qty
         verifiedItems.push({
           id: product.id,
           name: product.name,
           category: inferCategory(product.name, product.description, product.category),
           variant: item.variant ? String(item.variant).trim() : null,
-          price: product.price,
+          price: discountedUnitPrice,
           purchasePrice: product.purchasePrice ?? null,
+          isCustomTailoring: customRequested,
+          tailoringSurcharge: surcharge,
+          bundleDiscountPercent: packDiscount,
+          isPreorder,
           qty,
           quantity: qty,
         })
+      }
+
+      // Upsert CRM Client si numéro WhatsApp fourni (+ sauvegarde mensurations)
+      let customerId: string | null = null
+      if (cleanPhone.length >= 6) {
+        const customer = await tx.customer.upsert({
+          where: { phone: cleanPhone },
+          update: {
+            ...(customerName && customerName !== 'Client Boutique'
+              ? { name: customerName }
+              : {}),
+            city: deliveryCity,
+            ...(cleanMeasurements
+              ? { measurements: cleanMeasurements as unknown as Prisma.InputJsonValue }
+              : {}),
+          },
+          create: {
+            phone: cleanPhone,
+            name: customerName,
+            city: deliveryCity,
+            measurements: cleanMeasurements
+              ? (cleanMeasurements as unknown as Prisma.InputJsonValue)
+              : undefined,
+          },
+        })
+        customerId = customer.id
       }
 
       return tx.order.create({
         data: {
           orderNumber,
           customerName,
-          customerPhone,
+          customerPhone: rawPhone || null,
+          customerId,
           deliveryCity,
           currency,
           paymentMethod,
           status: 'PENDING',
-          total: computedTotal,
-          items: verifiedItems,
+          paymentStatus: 'UNPAID',
+          total: subtotal,
+          tailoringDetails: cleanMeasurements
+            ? (cleanMeasurements as unknown as Prisma.InputJsonValue)
+            : undefined,
+          items: verifiedItems as unknown as Prisma.InputJsonValue,
         },
       })
     })
@@ -148,6 +258,7 @@ export async function processOrder(
     revalidatePath('/boutique')
     revalidatePath('/caisse')
     revalidatePath('/historique')
+    revalidatePath('/clients')
     revalidatePath('/')
 
     return {
@@ -155,6 +266,7 @@ export async function processOrder(
       orderId: orderRecord.id,
       orderNumber: orderRecord.orderNumber,
       total: orderRecord.total,
+      paymentUrl: `/paiement/${orderRecord.orderNumber}`,
     }
   } catch (error: any) {
     console.error('Erreur lors du traitement de la commande :', error)

@@ -9,6 +9,7 @@ import {
   MessageCircle,
   Save,
   Shield,
+  Smartphone,
   Store,
   SunMoon,
   Trash2,
@@ -26,6 +27,11 @@ export interface ShopSettingsData {
   whatsapp: string
   message: string
   currency: 'XOF' | 'MRU'
+  waveNumber: string
+  wavePaymentLink: string
+  bankilyPhone: string
+  bankilyMerchantCode: string
+  orangeMoneyNumber: string
 }
 
 export interface StaffAccount {
@@ -38,6 +44,7 @@ export interface StaffAccount {
 const SECTIONS = [
   { id: 'apparence', label: 'Apparence (Jour / Nuit)', icon: SunMoon },
   { id: 'boutique', label: 'Profil & Devise', icon: Store },
+  { id: 'paiements', label: 'Wave & Bankily', icon: Smartphone },
   { id: 'whatsapp', label: 'Commandes WhatsApp', icon: MessageCircle },
   { id: 'equipe', label: 'Équipe & Sécurité', icon: Users },
   { id: 'maintenance', label: 'Cache local', icon: AlertTriangle },
@@ -45,26 +52,43 @@ const SECTIONS = [
 
 /**
  * Espace Paramètres structuré façon Shopify Admin / Square Settings,
- * synchronisé avec la table Shop et User de MySQL.
+ * synchronisé avec la table Shop et User de PostgreSQL.
  */
 export function SettingsClient({
   initialShop,
   staffAccounts,
   currentRole,
+  gatewayStatus = {
+    waveApiReady: false,
+    waveWebhookReady: false,
+    moosylApiReady: false,
+    moosylWebhookReady: false,
+  },
 }: {
   initialShop: ShopSettingsData
   staffAccounts: StaffAccount[]
   currentRole: string
+  gatewayStatus?: {
+    waveApiReady: boolean
+    waveWebhookReady: boolean
+    moosylApiReady: boolean
+    moosylWebhookReady: boolean
+  }
 }) {
   const router = useRouter()
   const [isSavingShop, startSavingShop] = useTransition()
   const [isChangingPwd, startChangingPwd] = useTransition()
 
-  // État boutique & WhatsApp
+  // État boutique, Wave, Bankily & WhatsApp
   const [name, setName] = useState(initialShop.name)
   const [currency, setCurrency] = useState<'XOF' | 'MRU'>(initialShop.currency)
   const [whatsapp, setWhatsapp] = useState(initialShop.whatsapp)
   const [message, setMessage] = useState(initialShop.message)
+  const [waveNumber, setWaveNumber] = useState(initialShop.waveNumber)
+  const [wavePaymentLink, setWavePaymentLink] = useState(initialShop.wavePaymentLink)
+  const [bankilyPhone, setBankilyPhone] = useState(initialShop.bankilyPhone)
+  const [bankilyMerchantCode, setBankilyMerchantCode] = useState(initialShop.bankilyMerchantCode)
+  const [orangeMoneyNumber, setOrangeMoneyNumber] = useState(initialShop.orangeMoneyNumber)
   const [shopFeedback, setShopFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   )
@@ -103,13 +127,17 @@ export function SettingsClient({
         whatsapp,
         message,
         currency,
+        waveNumber,
+        wavePaymentLink,
+        bankilyPhone,
+        bankilyMerchantCode,
+        orangeMoneyNumber,
       })
 
       if (res.success) {
-        // Synchronisation rétrocompatible avec le localStorage
         localStorage.setItem('mbs_whatsapp', whatsapp.replace(/\s+/g, '').trim())
         localStorage.setItem('mbs_message', message.trim())
-        setShopFeedback({ type: 'ok', text: 'Paramètres enregistrés dans MySQL.' })
+        setShopFeedback({ type: 'ok', text: 'Paramètres Wave, Bankily & boutique enregistrés.' })
         router.refresh()
       } else {
         setShopFeedback({
@@ -244,7 +272,123 @@ export function SettingsClient({
             </CardContent>
           </Card>
 
-          {/* 2. WHATSAPP & APERÇU */}
+          {/* 2. WAVE & BANKILY (PASSERELLES HYBRIDES) */}
+          <Card id="paiements" className="scroll-mt-24 border-border">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-lg">
+                    <Smartphone className="size-5 text-primary" aria-hidden="true" />
+                    Paiements Wave (Sénégal) &amp; Bankily (Mauritanie)
+                  </CardTitle>
+                  <CardDescription>
+                    Fonctionnement hybride : API automatique dès que vos clés Vercel sont ajoutées, ou QR Code + lien marchand + numéro en mode guidé immédiat.
+                  </CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              {/* État des clés API serveur */}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-border bg-muted/35 p-3.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-foreground">Wave Checkout API</span>
+                    <Badge variant={gatewayStatus.waveApiReady ? 'default' : 'secondary'}>
+                      {gatewayStatus.waveApiReady ? 'API Active' : 'Mode Guidé QR / Lien'}
+                    </Badge>
+                  </div>
+                  <p className="mt-1.5 text-muted-foreground">
+                    Variables Vercel : <code className="font-mono">WAVE_API_KEY</code> &amp;{' '}
+                    <code className="font-mono">WAVE_WEBHOOK_SECRET</code>
+                  </p>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Webhook : <code className="font-mono">/api/payments/wave/webhook</code>
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-border bg-muted/35 p-3.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-foreground">Bankily (via Moosyl)</span>
+                    <Badge variant={gatewayStatus.moosylApiReady ? 'default' : 'secondary'}>
+                      {gatewayStatus.moosylApiReady ? 'API Active' : 'Mode Guidé B-Pay / QR'}
+                    </Badge>
+                  </div>
+                  <p className="mt-1.5 text-muted-foreground">
+                    Variables Vercel : <code className="font-mono">MOOSYL_SECRET_KEY</code> &amp;{' '}
+                    <code className="font-mono">MOOSYL_WEBHOOK_SECRET</code>
+                  </p>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Webhook : <code className="font-mono">/api/payments/moosyl/webhook</code>
+                  </p>
+                </div>
+              </div>
+
+              {/* Coordonnées marchandes en base */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="wave-number" className="text-sm font-medium text-foreground">
+                    Numéro Wave Sénégal
+                  </label>
+                  <Input
+                    id="wave-number"
+                    value={waveNumber}
+                    onChange={(e) => setWaveNumber(e.target.value)}
+                    placeholder="Ex : 221787173264"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="wave-link" className="text-sm font-medium text-foreground">
+                    Lien Wave Business (pay.wave.com/m/...)
+                  </label>
+                  <Input
+                    id="wave-link"
+                    value={wavePaymentLink}
+                    onChange={(e) => setWavePaymentLink(e.target.value)}
+                    placeholder="https://pay.wave.com/m/..."
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="bankily-phone" className="text-sm font-medium text-foreground">
+                    Numéro Bankily Mauritanie
+                  </label>
+                  <Input
+                    id="bankily-phone"
+                    value={bankilyPhone}
+                    onChange={(e) => setBankilyPhone(e.target.value)}
+                    placeholder="Ex : 41023581"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="bankily-bpay" className="text-sm font-medium text-foreground">
+                    Code Commerçant Bankily (B-Pay)
+                  </label>
+                  <Input
+                    id="bankily-bpay"
+                    value={bankilyMerchantCode}
+                    onChange={(e) => setBankilyMerchantCode(e.target.value)}
+                    placeholder="Optionnel — ex : 123456"
+                  />
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label htmlFor="om-number" className="text-sm font-medium text-foreground">
+                    Numéro Orange Money Sénégal (Optionnel)
+                  </label>
+                  <Input
+                    id="om-number"
+                    value={orangeMoneyNumber}
+                    onChange={(e) => setOrangeMoneyNumber(e.target.value)}
+                    placeholder="Ex : 22177..."
+                  />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* 3. WHATSAPP & APERÇU */}
           <Card id="whatsapp" className="scroll-mt-24 border-border">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-lg">

@@ -5,12 +5,14 @@ import { PrismaClient } from '@prisma/client'
 const prisma = new PrismaClient()
 
 async function runBackup() {
-  const [shops, products, movements, sales, orders, users] = await Promise.all([
+  const [shops, products, movements, sales, orders, customers, payments, users] = await Promise.all([
     prisma.shop.findMany(),
     prisma.product.findMany(),
     prisma.movement.findMany(),
     prisma.sale.findMany(),
     prisma.order.findMany(),
+    prisma.customer.findMany(),
+    prisma.paymentTransaction.findMany(),
     prisma.user.findMany({
       select: { id: true, email: true, name: true, role: true, createdAt: true, updatedAt: true },
     }),
@@ -29,9 +31,11 @@ async function runBackup() {
       movements: movements.length,
       sales: sales.length,
       orders: orders.length,
+      customers: customers.length,
+      payments: payments.length,
       users: users.length,
     },
-    data: { shops, products, movements, sales, orders, users },
+    data: { shops, products, movements, sales, orders, customers, payments, users },
   }
 
   await writeFile(filePath, JSON.stringify(payload, null, 2), 'utf8')

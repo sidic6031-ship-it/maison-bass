@@ -16,6 +16,9 @@ const INITIAL_PRODUCTS = [
       { label: 'L', stock: 10 },
       { label: 'XL', stock: 6 },
     ],
+    allowCustomTailoring: true,
+    tailoringSurcharge: 1200,
+    bundleDiscountPercent: 10,
     image_url: '/products/bazin-homme.png',
   },
   {
@@ -30,6 +33,9 @@ const INITIAL_PRODUCTS = [
       { label: 'M', stock: 5 },
       { label: 'L', stock: 4 },
     ],
+    allowCustomTailoring: true,
+    tailoringSurcharge: 800,
+    bundleDiscountPercent: 10,
     image_url: '/products/robe-wax.png',
   },
   {
@@ -44,6 +50,9 @@ const INITIAL_PRODUCTS = [
       { label: 'L', stock: 3 },
       { label: 'XL', stock: 2 },
     ],
+    allowCustomTailoring: false,
+    tailoringSurcharge: 0,
+    bundleDiscountPercent: 10,
     image_url: '/products/maillot-foot.png',
   },
   {
@@ -58,6 +67,9 @@ const INITIAL_PRODUCTS = [
       { label: '42', stock: 2 },
       { label: '43', stock: 2 },
     ],
+    allowCustomTailoring: false,
+    tailoringSurcharge: 0,
+    bundleDiscountPercent: 10,
     image_url: '/products/sneakers.png',
   },
   {
@@ -72,6 +84,9 @@ const INITIAL_PRODUCTS = [
       { label: 'M', stock: 12 },
       { label: 'L', stock: 10 },
     ],
+    allowCustomTailoring: false,
+    tailoringSurcharge: 0,
+    bundleDiscountPercent: 10,
     image_url: '/products/tshirt-blanc.png',
   },
   {
@@ -82,12 +97,15 @@ const INITIAL_PRODUCTS = [
     purchasePrice: 400,
     stock: 15,
     variants: null,
+    allowCustomTailoring: false,
+    tailoringSurcharge: 0,
+    bundleDiscountPercent: 10,
     image_url: '/products/casquette.png',
   },
 ]
 
 async function main() {
-  console.log('Initialisation des comptes et données Phase 1...')
+  console.log('Initialisation des comptes et données Phase 2...')
 
   const adminPassword = await bcrypt.hash('admin123', 10)
   const caissePassword = await bcrypt.hash('caisse123', 10)
@@ -122,6 +140,16 @@ async function main() {
         whatsapp: '221787173264',
         message: 'Bonjour, je souhaite commander depuis Maison B.A.S.S :',
         currency: 'XOF',
+        waveNumber: '787173264',
+        bankilyPhone: '41023581',
+      },
+    })
+  } else if (!shop.waveNumber || !shop.bankilyPhone) {
+    shop = await prisma.shop.update({
+      where: { id: shop.id },
+      data: {
+        waveNumber: shop.waveNumber || '787173264',
+        bankilyPhone: shop.bankilyPhone || '41023581',
       },
     })
   }
@@ -137,13 +165,14 @@ async function main() {
         purchasePrice: p.purchasePrice,
         stock: p.stock,
         variants: p.variants ?? undefined,
+        allowCustomTailoring: p.allowCustomTailoring,
+        tailoringSurcharge: p.tailoringSurcharge,
+        bundleDiscountPercent: p.bundleDiscountPercent,
         image_url: p.image_url,
         shopId: shop.id,
       })),
     })
-    console.log('Catalogue initial (6 produits avec catégories, coûts et variantes) créé !')
   } else {
-    // Mise à jour douce (idempotente) des champs Phase 1 manquants sans écraser les stocks existants
     for (const existing of existingProducts) {
       const template = INITIAL_PRODUCTS.find((t) => t.name === existing.name)
       if (!template) continue
@@ -156,7 +185,6 @@ async function main() {
         updates.purchasePrice = template.purchasePrice
       }
       if (existing.variants == null && template.variants && existing.stock > 0) {
-        // Répartit proportionnellement le stock actuel sur les variantes connues
         const templateTotal = template.variants.reduce((sum, v) => sum + v.stock, 0)
         if (existing.stock === templateTotal) {
           updates.variants = template.variants
@@ -170,6 +198,10 @@ async function main() {
           }))
         }
       }
+      if (template.allowCustomTailoring && !existing.allowCustomTailoring) {
+        updates.allowCustomTailoring = true
+        updates.tailoringSurcharge = template.tailoringSurcharge
+      }
 
       if (Object.keys(updates).length > 0) {
         await prisma.product.update({
@@ -178,10 +210,37 @@ async function main() {
         })
       }
     }
-    console.log('Catalogue existant enrichi avec catégories, prix d’achat et variantes !')
   }
 
-  console.log('Seed Phase 1 terminé avec succès !')
+  // Lier les packs "Compléter le look" par défaut si encore vides
+  const refreshed = await prisma.product.findMany()
+  const byName = new Map(refreshed.map((p) => [p.name, p]))
+  const bazin = byName.get('Bazin Riche Homme')
+  const sneakers = byName.get('Sneakers Bleu Marine')
+  const casquette = byName.get('Casquette Marine')
+  const robe = byName.get('Robe Wax Ankara')
+  const maillot = byName.get('Maillot Football')
+
+  if (bazin && bazin.bundleProductIds == null && sneakers && casquette) {
+    await prisma.product.update({
+      where: { id: bazin.id },
+      data: { bundleProductIds: [sneakers.id, casquette.id], bundleDiscountPercent: 10 },
+    })
+  }
+  if (maillot && maillot.bundleProductIds == null && sneakers && casquette) {
+    await prisma.product.update({
+      where: { id: maillot.id },
+      data: { bundleProductIds: [casquette.id, sneakers.id], bundleDiscountPercent: 10 },
+    })
+  }
+  if (robe && robe.bundleProductIds == null && sneakers) {
+    await prisma.product.update({
+      where: { id: robe.id },
+      data: { bundleProductIds: [sneakers.id], bundleDiscountPercent: 10 },
+    })
+  }
+
+  console.log('Seed Phase 2 terminé avec succès !')
 }
 
 main()

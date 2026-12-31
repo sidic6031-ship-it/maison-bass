@@ -17,6 +17,15 @@ export interface ProductVariant {
   stock: number
 }
 
+export interface TailoringMeasurements {
+  shoulders?: string
+  chest?: string
+  waist?: string
+  length?: string
+  sleeve?: string
+  styleNote?: string
+}
+
 /**
  * Convertit un tableau de variantes en valeur compatible Prisma Json.
  */
@@ -77,6 +86,58 @@ export function parseVariants(raw: unknown): ProductVariant[] {
   return normalized
 }
 
+export function parseBundleProductIds(raw: unknown): string[] {
+  let list: unknown = raw
+  if (typeof raw === 'string') {
+    try {
+      list = JSON.parse(raw)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(list)) return []
+  return Array.from(
+    new Set(list.map((id) => String(id).trim()).filter(Boolean))
+  )
+}
+
+export function parseMeasurements(raw: unknown): TailoringMeasurements | null {
+  let obj: unknown = raw
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw)
+    } catch {
+      return null
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null
+  const rec = obj as Record<string, unknown>
+  const out: TailoringMeasurements = {}
+  const keys: Array<keyof TailoringMeasurements> = [
+    'shoulders',
+    'chest',
+    'waist',
+    'length',
+    'sleeve',
+    'styleNote',
+  ]
+  for (const k of keys) {
+    const val = rec[k]
+    if (typeof val === 'string' && val.trim()) {
+      out[k] = val.trim()
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null
+}
+
+/**
+ * Normalise un numéro de téléphone (chiffres + indicatif) pour l'indexation CRM sans doublons.
+ */
+export function normalizePhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '')
+  return digits
+}
+
 /**
  * Calcule le stock total à partir des variantes si présentes, sinon garde le stock saisi.
  */
@@ -103,8 +164,6 @@ export function applyVariantDelta(
     ? variants.findIndex((v) => v.label.toLowerCase() === cleanLabel.toLowerCase())
     : -1
 
-  // Fallback si aucun label envoyé sur un produit qui a des variantes :
-  // en sortie, prend la première variante ayant assez de stock ; en entrée, la première variante.
   if (targetIndex === -1 && !cleanLabel) {
     if (delta < 0) {
       targetIndex = variants.findIndex((v) => v.stock >= Math.abs(delta))

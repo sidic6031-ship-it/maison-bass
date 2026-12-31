@@ -1,6 +1,7 @@
 'use server'
 
 import { cookies } from 'next/headers'
+import type { Prisma } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
 import {
@@ -40,12 +41,13 @@ function revalidateOrderPaths() {
   revalidatePath('/stocks')
   revalidatePath('/caisse')
   revalidatePath('/boutique')
+  revalidatePath('/clients')
   revalidatePath('/')
 }
 
 /**
  * Met à jour le statut d'une commande en ligne (/boutique) :
- * - CONFIRMED / DELIVERED : génère ou met à jour la vente officielle `Sale` dans le CA
+ * - CONFIRMED / DELIVERED : génère ou met à jour la vente officielle `Sale`, valide la preuve Wave/Bankily si soumise, met à jour le CRM
  * - CANCELLED : réintègre automatiquement les stocks/variantes et journalise un `Movement` IN
  */
 export async function updateOrderStatusAction(
@@ -64,7 +66,7 @@ export async function updateOrderStatusAction(
     (role === 'admin' ? 'Administrateur' : 'Caissier')
 
   try {
-    await prisma.$transaction(async (tx) => {
+    const orderNumberForReval = await prisma.$transaction(async (tx) => {
       const order = await tx.order.findUnique({ where: { id: orderId } })
       if (!order) {
         throw new Error('Commande introuvable.')
@@ -78,7 +80,6 @@ export async function updateOrderStatusAction(
       const effectiveMethod = (confirmedPaymentMethod || order.paymentMethod || 'WhatsApp').trim()
 
       if (nextStatus === 'CANCELLED') {
-        // Réintégration atomique du stock et des variantes
         for (const item of items) {
           const qty = Math.floor(Number(item.quantity ?? item.qty ?? 0))
           if (!item.id || qty <= 0) continue
@@ -114,7 +115,6 @@ export async function updateOrderStatusAction(
           })
         }
 
-        // Si une vente officielle avait déjà été générée, on la retire du CA
         if (order.saleId) {
           await tx.sale.deleteMany({ where: { id: order.saleId } })
         }
@@ -123,14 +123,17 @@ export async function updateOrderStatusAction(
           where: { id: order.id },
           data: {
             status: 'CANCELLED',
+            paymentStatus: 'FAILED',
             saleId: null,
           },
         })
-        return
+        return order.orderNumber
       }
 
-      // CONFIRMED ou DELIVERED : créer (ou mettre à jour) la Sale officielle
+      // CONFIRMED ou DELIVERED : valider la preuve Wave/Bankily si soumise et créer la Sale officielle
       let saleId = order.saleId
+      const targetAmountPaid = order.total
+
       if (!saleId) {
         let computedCost = 0
         let hasCost = false
@@ -165,31 +168,60 @@ export async function updateOrderStatusAction(
           data: {
             total: order.total,
             costTotal: hasCost ? computedCost : null,
+            amountPaid: targetAmountPaid,
+            paymentStatus: 'PAID',
             paymentMethod: effectiveMethod,
             source: 'ONLINE',
             cashierName: `${order.customerName} (${cashierName})`,
-            items: normalizedSaleItems,
+            customerId: order.customerId,
+            items: normalizedSaleItems as unknown as Prisma.InputJsonValue,
           },
         })
         saleId = sale.id
+
+        if (order.customerId) {
+          const incrementalPaid = Math.max(0, targetAmountPaid - order.amountPaid)
+          if (incrementalPaid > 0) {
+            await tx.customer.update({
+              where: { id: order.customerId },
+              data: { totalSpent: { increment: incrementalPaid } },
+            })
+          }
+        }
       } else if (confirmedPaymentMethod) {
         await tx.sale.update({
           where: { id: saleId },
-          data: { paymentMethod: effectiveMethod },
+          data: {
+            paymentMethod: effectiveMethod,
+            paymentStatus: 'PAID',
+            amountPaid: targetAmountPaid,
+          },
         })
       }
+
+      // Clôture d'éventuelles transactions soumises
+      await tx.paymentTransaction.updateMany({
+        where: { orderId: order.id, status: { in: ['PENDING', 'SUBMITTED'] } },
+        data: { status: 'COMPLETED', saleId },
+      })
 
       await tx.order.update({
         where: { id: order.id },
         data: {
           status: nextStatus,
           paymentMethod: effectiveMethod,
+          paymentStatus: 'PAID',
+          amountPaid: targetAmountPaid,
           saleId,
         },
       })
+      return order.orderNumber
     })
 
     revalidateOrderPaths()
+    if (orderNumberForReval) {
+      revalidatePath(`/paiement/${orderNumberForReval}`)
+    }
     return { success: true }
   } catch (error: any) {
     console.error('Erreur mise à jour commande:', error)

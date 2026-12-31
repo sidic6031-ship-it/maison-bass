@@ -4,7 +4,6 @@ import { safeDbQuery } from '@/lib/db-safe'
 import { inferCategory } from '@/lib/catalog'
 import DashboardClient from './dashboard-client'
 
-// Force Next.js à recalculer cette page à chaque visite pour avoir du temps réel
 export const dynamic = 'force-dynamic'
 
 function parseSaleItems(raw: unknown, includeCosts: boolean) {
@@ -43,6 +42,8 @@ export default async function DashboardPage() {
     { data: sales, dbOffline: salesOffline },
     { data: products, dbOffline: productsOffline },
     { data: pendingOrdersCount, dbOffline: ordersOffline },
+    { data: submittedProofsCount },
+    { data: customerDebtAgg },
   ] = await Promise.all([
     safeDbQuery(
       () =>
@@ -64,6 +65,20 @@ export default async function DashboardPage() {
           where: { status: 'PENDING' },
         }),
       0
+    ),
+    safeDbQuery(
+      () =>
+        prisma.order.count({
+          where: { paymentStatus: 'SUBMITTED', status: { not: 'CANCELLED' } },
+        }),
+      0
+    ),
+    safeDbQuery(
+      () =>
+        prisma.customer.aggregate({
+          _sum: { debtBalance: true },
+        }),
+      { _sum: { debtBalance: 0 } }
     ),
   ])
 
@@ -92,6 +107,8 @@ export default async function DashboardPage() {
       initialSales={formattedSales}
       initialProducts={formattedProducts}
       pendingOrdersCount={pendingOrdersCount}
+      submittedProofsCount={submittedProofsCount}
+      openCreditDebt={Number(customerDebtAgg._sum.debtBalance || 0)}
       isAdmin={isAdmin}
       dbOffline={salesOffline || productsOffline || ordersOffline}
     />

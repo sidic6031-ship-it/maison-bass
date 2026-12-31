@@ -9,11 +9,13 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   MessageCircle,
   PackageCheck,
   Printer,
   Receipt,
+  Ruler,
   Search,
   ShoppingBag,
   TrendingUp,
@@ -34,6 +36,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { type TailoringMeasurements } from '@/lib/catalog'
 import { formatPrice } from '@/lib/data'
 
 export interface HistorySaleItem {
@@ -49,6 +52,8 @@ export interface HistorySale {
   id: string
   date: string
   total: number
+  amountPaid?: number
+  paymentStatus?: string
   paymentMethod: string
   source: 'Caisse' | 'En ligne'
   cashierName?: string | null
@@ -63,6 +68,10 @@ export interface HistoryOrder {
   deliveryCity: string
   currency: string
   paymentMethod: string
+  paymentStatus?: string
+  paymentReference?: string | null
+  amountPaid?: number
+  tailoringDetails?: TailoringMeasurements | null
   status: 'PENDING' | 'CONFIRMED' | 'DELIVERED' | 'CANCELLED'
   saleId: string | null
   total: number
@@ -631,6 +640,30 @@ export function SalesHistoryClient({
                             {formatPrice(order.total, currency)}
                           </span>
                           <PaymentBadge method={order.paymentMethod} />
+                          {order.paymentStatus === 'SUBMITTED' ? (
+                            <Badge className="bg-sky-500 text-white">
+                              Preuve reçue : {order.paymentReference}
+                            </Badge>
+                          ) : order.paymentStatus === 'PAID' ? (
+                            <Badge className="bg-emerald-600/15 text-emerald-700 dark:text-emerald-300">
+                              Réglé en ligne
+                            </Badge>
+                          ) : null}
+                          {order.tailoringDetails ? (
+                            <Badge variant="outline" className="gap-1 text-[10px]">
+                              <Ruler className="size-3" aria-hidden="true" />
+                              Sur-mesure
+                            </Badge>
+                          ) : null}
+                          <a
+                            href={`/paiement/${order.orderNumber}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+                          >
+                            <ExternalLink className="size-3" aria-hidden="true" />
+                            Lien paiement
+                          </a>
                           {waPhone ? (
                             <a
                               href={`https://wa.me/${waPhone}`}
@@ -839,7 +872,14 @@ export function SalesHistoryClient({
                               </Badge>
                             </TableCell>
                             <TableCell>
-                              <PaymentBadge method={sale.paymentMethod} />
+                              <div className="flex flex-wrap items-center gap-1">
+                                <PaymentBadge method={sale.paymentMethod} />
+                                {sale.paymentStatus && sale.paymentStatus !== 'PAID' ? (
+                                  <Badge className="bg-amber-500/15 text-[10px] text-amber-700 dark:text-amber-300">
+                                    Crédit
+                                  </Badge>
+                                ) : null}
+                              </div>
                             </TableCell>
                             <TableCell className="text-right font-semibold text-foreground tabular-nums">
                               {formatPrice(sale.total, currency)}

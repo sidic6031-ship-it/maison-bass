@@ -9,12 +9,16 @@ import {
   ArrowRight,
   CheckCircle2,
   Eye,
+  Flame,
+  Gift,
   Lock,
   MessageCircle,
   Minus,
   Plus,
+  Ruler,
   Search,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   Trash2,
   Truck,
@@ -27,10 +31,15 @@ import { CurrencySwitcher, useCurrency } from '@/components/currency-context'
 import { ManageCookiesButton } from '@/components/cookie-banner'
 import { ThemeToggle } from '@/components/theme-provider'
 import { formatPrice, LOW_STOCK_THRESHOLD } from '@/lib/data'
-import { type ProductVariant } from '@/lib/catalog'
+import { type ProductVariant, type TailoringMeasurements } from '@/lib/catalog'
 import { processOrder } from '@/app/actions'
 
-type CartLine = { id: string | number; variant?: string | null; qty: number }
+type CartLine = {
+  id: string | number
+  variant?: string | null
+  isCustomTailoring?: boolean
+  qty: number
+}
 
 export interface StorefrontProduct {
   id: string | number
@@ -39,6 +48,12 @@ export interface StorefrontProduct {
   price: number
   stock: number
   variants?: ProductVariant[]
+  isPreorder?: boolean
+  preorderEndDate?: string | null
+  allowCustomTailoring?: boolean
+  tailoringSurcharge?: number
+  bundleProductIds?: string[]
+  bundleDiscountPercent?: number
   image?: string
   description?: string | null
 }
@@ -54,18 +69,26 @@ type SortOption = 'recent' | 'price-asc' | 'price-desc' | 'available'
 
 const DELIVERY_CITIES = ['Dakar', 'Nouakchott', 'Autre ville (Sénégal / Mauritanie)']
 const STOREFRONT_PAYMENT_CHOICES = [
-  'WhatsApp (À confirmer)',
-  'Wave',
+  'Wave (Sénégal)',
+  'Bankily (Mauritanie)',
   'Orange Money',
-  'Bankily',
+  'WhatsApp (À confirmer)',
   'Espèces à la livraison',
 ]
+const FREE_DELIVERY_THRESHOLD_MRU = 5000
 
-function makeLineKey(id: string | number, variant?: string | null) {
-  return `${String(id)}::${(variant ?? '').trim().toLowerCase()}`
+function makeLineKey(
+  id: string | number,
+  variant?: string | null,
+  isCustomTailoring?: boolean
+) {
+  return `${String(id)}::${(variant ?? '').trim().toLowerCase()}::${
+    isCustomTailoring ? 'custom' : 'std'
+  }`
 }
 
 function getAvailableStock(product: StorefrontProduct, variantLabel?: string | null): number {
+  if (product.isPreorder) return Math.max(99, product.stock)
   const variants = product.variants ?? []
   if (variants.length === 0) return product.stock
   if (variantLabel) {
@@ -80,6 +103,17 @@ function getDefaultVariant(product: StorefrontProduct): string | null {
   if (variants.length === 0) return null
   const inStock = variants.find((v) => v.stock > 0)
   return (inStock || variants[0]).label
+}
+
+function formatPreorderCountdown(iso?: string | null): string | null {
+  if (!iso) return 'Précommande ouverte'
+  const end = new Date(iso).getTime()
+  const diff = end - Date.now()
+  if (Number.isNaN(end) || diff <= 0) return 'Drop limité'
+  const days = Math.floor(diff / (1000 * 60 * 60 * 24))
+  const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60))
+  if (days > 0) return `Drop : ${days}j ${hours}h`
+  return `Drop : ${Math.max(1, hours)}h`
 }
 
 /**
@@ -109,15 +143,24 @@ export default function StorefrontClient({
   const [quickViewProduct, setQuickViewProduct] = useState<StorefrontProduct | null>(null)
   const [quickViewQty, setQuickViewQty] = useState(1)
   const [quickViewVariant, setQuickViewVariant] = useState<string | null>(null)
+  const [quickViewCustom, setQuickViewCustom] = useState(false)
+  const [measurements, setMeasurements] = useState<TailoringMeasurements>({
+    shoulders: '',
+    chest: '',
+    length: '',
+    sleeve: '',
+    styleNote: '',
+  })
 
   const [customerName, setCustomerName] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
   const [deliveryCity, setDeliveryCity] = useState('Dakar')
   const [preferredPayment, setPreferredPayment] = useState(STOREFRONT_PAYMENT_CHOICES[0])
-  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [checkoutMode, setCheckoutMode] = useState<'online' | 'whatsapp' | null>(null)
   const [orderError, setOrderError] = useState('')
   const [lastOrderReceipt, setLastOrderReceipt] = useState<{
     whatsappUrl: string
+    paymentUrl: string
     orderNumber: string
   } | null>(null)
 
@@ -200,7 +243,8 @@ export default function StorefrontClient({
     id: string | number,
     amount = 1,
     openDrawer = true,
-    explicitVariant?: string | null
+    explicitVariant?: string | null,
+    isCustomTailoring = false
   ) => {
     const product = localProducts.find((p) => String(p.id) === String(id))
     if (!product) return
@@ -212,33 +256,51 @@ export default function StorefrontClient({
     const maxAvail = getAvailableStock(product, chosenVariant)
     if (maxAvail <= 0) return
 
-    const key = makeLineKey(id, chosenVariant)
+    const customActive = isCustomTailoring && Boolean(product.allowCustomTailoring)
+    const key = makeLineKey(id, chosenVariant, customActive)
 
     setCart((prev) => {
-      const found = prev.find((l) => makeLineKey(l.id, l.variant) === key)
+      const found = prev.find(
+        (l) => makeLineKey(l.id, l.variant, l.isCustomTailoring) === key
+      )
       if (found) {
         const nextQty = Math.min(maxAvail, found.qty + amount)
         return prev.map((l) =>
-          makeLineKey(l.id, l.variant) === key ? { ...l, qty: nextQty } : l
+          makeLineKey(l.id, l.variant, l.isCustomTailoring) === key
+            ? { ...l, qty: nextQty }
+            : l
         )
       }
-      return [...prev, { id, variant: chosenVariant ?? null, qty: Math.min(maxAvail, amount) }]
+      return [
+        ...prev,
+        {
+          id,
+          variant: chosenVariant ?? null,
+          isCustomTailoring: customActive,
+          qty: Math.min(maxAvail, amount),
+        },
+      ]
     })
     setLastOrderReceipt(null)
     setOrderError('')
     if (openDrawer) setIsCartOpen(true)
   }
 
-  const updateQty = (id: string | number, variant: string | null | undefined, delta: number) => {
+  const updateQty = (
+    id: string | number,
+    variant: string | null | undefined,
+    isCustomTailoring: boolean | undefined,
+    delta: number
+  ) => {
     const product = localProducts.find((p) => String(p.id) === String(id))
     if (!product) return
     const maxAvail = getAvailableStock(product, variant)
-    const key = makeLineKey(id, variant)
+    const key = makeLineKey(id, variant, isCustomTailoring)
 
     setCart((prev) =>
       prev
         .map((l) => {
-          if (makeLineKey(l.id, l.variant) === key) {
+          if (makeLineKey(l.id, l.variant, l.isCustomTailoring) === key) {
             const newQty = l.qty + delta
             if (newQty > maxAvail) return l
             return { ...l, qty: newQty }
@@ -249,45 +311,108 @@ export default function StorefrontClient({
     )
   }
 
-  const removeLine = (id: string | number, variant?: string | null) => {
-    const key = makeLineKey(id, variant)
-    setCart((prev) => prev.filter((l) => makeLineKey(l.id, l.variant) !== key))
+  const removeLine = (
+    id: string | number,
+    variant?: string | null,
+    isCustomTailoring?: boolean
+  ) => {
+    const key = makeLineKey(id, variant, isCustomTailoring)
+    setCart((prev) =>
+      prev.filter((l) => makeLineKey(l.id, l.variant, l.isCustomTailoring) !== key)
+    )
   }
+
+  // Calcul des remises pack "Compléter le look" applicables
+  const bundleDiscountByProductId = useMemo(() => {
+    const map = new Map<string, number>()
+    const inCartIds = new Set(cart.map((c) => String(c.id)))
+    for (const id of inCartIds) {
+      const p = localProducts.find((prod) => String(prod.id) === id)
+      if (!p || !p.bundleProductIds?.length) continue
+      const pct = Math.min(50, Math.max(0, p.bundleDiscountPercent ?? 10))
+      if (pct <= 0) continue
+      for (const companionId of p.bundleProductIds) {
+        if (inCartIds.has(companionId) && companionId !== id) {
+          map.set(companionId, Math.max(map.get(companionId) ?? 0, pct))
+        }
+      }
+    }
+    return map
+  }, [cart, localProducts])
 
   const lines = cart
     .map((line) => {
       const product = localProducts.find((p) => String(p.id) === String(line.id))
-      return product ? { ...line, product } : null
+      if (!product) return null
+      const packPct = bundleDiscountByProductId.get(String(product.id)) ?? 0
+      const baseUnit =
+        packPct > 0 ? Math.round(product.price * (1 - packPct / 100)) : product.price
+      const surcharge = line.isCustomTailoring ? product.tailoringSurcharge ?? 0 : 0
+      return {
+        ...line,
+        product,
+        packPct,
+        unitPrice: baseUnit + surcharge,
+      }
     })
-    .filter(Boolean) as (CartLine & { product: StorefrontProduct })[]
+    .filter(Boolean) as Array<
+    CartLine & { product: StorefrontProduct; packPct: number; unitPrice: number }
+  >
 
-  const total = lines.reduce((sum, l) => sum + l.product.price * l.qty, 0)
+  // Articles compagnons recommandés dans le panier ("Compléter le look")
+  const cartSuggestions = useMemo(() => {
+    const inCartIds = new Set(lines.map((l) => String(l.product.id)))
+    const seen = new Set<string>()
+    const list: Array<{ product: StorefrontProduct; discountPct: number }> = []
+    for (const l of lines) {
+      const ids = l.product.bundleProductIds ?? []
+      const pct = l.product.bundleDiscountPercent ?? 10
+      for (const cid of ids) {
+        if (inCartIds.has(cid) || seen.has(cid)) continue
+        const comp = localProducts.find((p) => String(p.id) === cid)
+        if (comp && (comp.stock > 0 || comp.isPreorder)) {
+          seen.add(cid)
+          list.push({ product: comp, discountPct: pct })
+        }
+      }
+    }
+    return list.slice(0, 3)
+  }, [lines, localProducts])
+
+  const total = lines.reduce((sum, l) => sum + l.unitPrice * l.qty, 0)
   const totalItems = lines.reduce((sum, l) => sum + l.qty, 0)
+  const remainingForFreeDelivery = Math.max(0, FREE_DELIVERY_THRESHOLD_MRU - total)
 
   const openQuickView = (product: StorefrontProduct) => {
     setQuickViewProduct(product)
     setQuickViewQty(1)
     setQuickViewVariant(selectedVariants[String(product.id)] ?? getDefaultVariant(product))
+    setQuickViewCustom(false)
   }
 
-  const sendWhatsAppOrder = async () => {
-    if (total === 0 || isSubmitting) return
+  const submitOrder = async (mode: 'online' | 'whatsapp') => {
+    if (total === 0 || checkoutMode !== null) return
 
-    setIsSubmitting(true)
+    setCheckoutMode(mode)
     setOrderError('')
+
+    const hasCustom = lines.some((l) => l.isCustomTailoring)
+    const hasMeasurements = Object.values(measurements).some((v) => Boolean(v?.trim()))
 
     try {
       const orderPayload = {
         items: lines.map((item) => ({
           id: item.product.id,
           variant: item.variant ?? null,
+          isCustomTailoring: Boolean(item.isCustomTailoring),
           qty: item.qty,
         })),
         customerName: customerName.trim() || 'Client Boutique',
         customerPhone: customerPhone.trim() || undefined,
         deliveryCity,
         currency,
-        paymentMethod: preferredPayment,
+        paymentMethod: mode === 'online' ? 'Wave / Bankily' : preferredPayment,
+        tailoringDetails: hasCustom && hasMeasurements ? measurements : null,
       }
 
       const result = await processOrder(orderPayload)
@@ -330,10 +455,25 @@ export default function StorefrontClient({
       setLocalProducts(updatedProducts)
 
       const orderRef = result.orderNumber || `MBS-${Date.now().toString().slice(-6)}`
+      const paymentPath = `/paiement/${orderRef}`
+      const fullPaymentUrl =
+        typeof window !== 'undefined' ? `${window.location.origin}${paymentPath}` : paymentPath
+
+      setCart([])
+      localStorage.removeItem('maison_bass_client_cart')
+
+      if (mode === 'online') {
+        setIsCartOpen(false)
+        router.push(paymentPath)
+        return
+      }
+
       const itemsText = lines
         .map(
-          ({ qty, variant, product }) =>
-            `▫️ ${qty}x ${product.name}${variant ? ` (${variant})` : ''} — ${formatPrice(product.price * qty, currency)}`
+          ({ qty, variant, isCustomTailoring, unitPrice, product }) =>
+            `▫️ ${qty}x ${product.name}${variant ? ` (${variant})` : ''}${
+              isCustomTailoring ? ' [Sur-mesure]' : ''
+            } — ${formatPrice(unitPrice * qty, currency)}`
         )
         .join('\n')
 
@@ -343,6 +483,7 @@ export default function StorefrontClient({
         customerPhone.trim() ? `Téléphone : *${customerPhone.trim()}*` : null,
         `Zone de livraison : *${deliveryCity}*`,
         `Règlement souhaité : *${preferredPayment}*`,
+        `Lien paiement Wave / Bankily : ${fullPaymentUrl}`,
       ].filter(Boolean) as string[]
 
       const introLine =
@@ -357,23 +498,20 @@ export default function StorefrontClient({
         '',
         itemsText,
         '',
-        `*Total estimé : ${formatPrice(total, currency)}*`,
+        `*Total estimé : ${formatPrice(result.total ?? total, currency)}*`,
         '',
         'Merci de me confirmer la disponibilité et les modalités de livraison.',
       ].join('\n')
 
       const targetPhone = shopConfig.whatsapp.replace(/\D/g, '') || '221787173264'
       const whatsappUrl = `https://wa.me/${targetPhone}?text=${encodeURIComponent(message)}`
-      setLastOrderReceipt({ whatsappUrl, orderNumber: orderRef })
+      setLastOrderReceipt({ whatsappUrl, paymentUrl: paymentPath, orderNumber: orderRef })
       window.open(whatsappUrl, '_blank', 'noopener,noreferrer')
-
-      setCart([])
-      localStorage.removeItem('maison_bass_client_cart')
       router.refresh()
     } catch {
       setOrderError('Une erreur est survenue lors de la commande.')
     } finally {
-      setIsSubmitting(false)
+      setCheckoutMode(null)
     }
   }
 
@@ -582,9 +720,12 @@ export default function StorefrontClient({
         ) : (
           <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-3 md:gap-6 lg:grid-cols-4">
             {filtered.map((product) => {
-              const soldOut = product.stock === 0
-              const lowStock = product.stock > 0 && product.stock <= LOW_STOCK_THRESHOLD
+              const soldOut = !product.isPreorder && product.stock === 0
+              const lowStock = !product.isPreorder && product.stock > 0 && product.stock <= LOW_STOCK_THRESHOLD
               const inCart = cart.find((item) => String(item.id) === String(product.id))
+              const dropCountdown = product.isPreorder
+                ? formatPreorderCountdown(product.preorderEndDate)
+                : null
 
               return (
                 <article
@@ -617,7 +758,12 @@ export default function StorefrontClient({
                       <Badge variant="secondary" className="bg-background/90 backdrop-blur-sm">
                         {product.category}
                       </Badge>
-                      {soldOut ? (
+                      {product.isPreorder ? (
+                        <Badge className="gap-1 bg-amber-500 text-white">
+                          <Flame className="size-3" aria-hidden="true" />
+                          {dropCountdown}
+                        </Badge>
+                      ) : soldOut ? (
                         <Badge variant="destructive">Épuisé</Badge>
                       ) : lowStock ? (
                         <Badge className="bg-amber-500/95 text-white">
@@ -629,6 +775,24 @@ export default function StorefrontClient({
                         </Badge>
                       )}
                     </div>
+
+                    {/* Indicateurs bas gauche (Sur-mesure / Pack) */}
+                    {product.allowCustomTailoring || (product.bundleProductIds?.length ?? 0) > 0 ? (
+                      <div className="absolute bottom-2.5 left-2.5 flex flex-wrap gap-1">
+                        {product.allowCustomTailoring ? (
+                          <Badge className="gap-1 bg-primary/90 text-[10px] text-primary-foreground">
+                            <Ruler className="size-3" aria-hidden="true" />
+                            Sur-mesure
+                          </Badge>
+                        ) : null}
+                        {(product.bundleProductIds?.length ?? 0) > 0 ? (
+                          <Badge className="gap-1 bg-emerald-700/90 text-[10px] text-white">
+                            <Gift className="size-3" aria-hidden="true" />
+                            Pack -{product.bundleDiscountPercent ?? 10}%
+                          </Badge>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {/* Bouton Aperçu rapide */}
                     <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-background/90 px-3 py-1.5 text-[11px] font-semibold text-foreground shadow-sm backdrop-blur-sm transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
@@ -751,14 +915,16 @@ export default function StorefrontClient({
               />
             </div>
 
-            <div className="flex flex-col justify-between p-6">
+            <div className="flex max-h-[82vh] flex-col justify-between overflow-y-auto p-6">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="secondary">{quickViewProduct.category}</Badge>
                   <span className="text-xs font-medium text-muted-foreground">
-                    {quickViewProduct.stock > 0
-                      ? `${quickViewProduct.stock} disponible${quickViewProduct.stock > 1 ? 's' : ''}`
-                      : 'Rupture de stock'}
+                    {quickViewProduct.isPreorder
+                      ? formatPreorderCountdown(quickViewProduct.preorderEndDate)
+                      : quickViewProduct.stock > 0
+                        ? `${quickViewProduct.stock} disponible${quickViewProduct.stock > 1 ? 's' : ''}`
+                        : 'Rupture de stock'}
                   </span>
                 </div>
 
@@ -770,16 +936,20 @@ export default function StorefrontClient({
                 </h2>
 
                 <p className="mt-2 text-2xl font-bold text-primary">
-                  {formatPrice(quickViewProduct.price, currency)}
+                  {formatPrice(
+                    quickViewProduct.price +
+                      (quickViewCustom ? quickViewProduct.tailoringSurcharge ?? 0 : 0),
+                    currency
+                  )}
                 </p>
 
-                <p className="mt-4 text-sm leading-relaxed text-muted-foreground">
+                <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
                   {quickViewProduct.description ||
                     'Pièce sélectionnée par Maison B.A.S.S. Disponible pour expédition au Sénégal et en Mauritanie.'}
                 </p>
               </div>
 
-              <div className="mt-6 space-y-3 border-t border-border pt-5">
+              <div className="mt-5 space-y-3 border-t border-border pt-4">
                 {quickViewProduct.variants && quickViewProduct.variants.length > 0 ? (
                   <div>
                     <p className="mb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
@@ -788,7 +958,7 @@ export default function StorefrontClient({
                     <div className="flex flex-wrap gap-2">
                       {quickViewProduct.variants.map((v) => {
                         const selected = quickViewVariant === v.label
-                        const vOut = v.stock === 0
+                        const vOut = !quickViewProduct.isPreorder && v.stock === 0
                         return (
                           <button
                             key={v.label}
@@ -796,7 +966,9 @@ export default function StorefrontClient({
                             disabled={vOut}
                             onClick={() => {
                               setQuickViewVariant(v.label)
-                              setQuickViewQty((q) => Math.min(Math.max(1, v.stock), q))
+                              if (!quickViewProduct.isPreorder) {
+                                setQuickViewQty((q) => Math.min(Math.max(1, v.stock), q))
+                              }
                             }}
                             className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
                               selected
@@ -806,8 +978,133 @@ export default function StorefrontClient({
                                   : 'border-border bg-background text-foreground hover:border-primary/50'
                             }`}
                           >
-                            {v.label} <span className="opacity-75">({v.stock})</span>
+                            {v.label}{' '}
+                            {!quickViewProduct.isPreorder ? (
+                              <span className="opacity-75">({v.stock})</span>
+                            ) : null}
                           </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* OPTION SUR-MESURE BAZIN / CÉRÉMONIES */}
+                {quickViewProduct.allowCustomTailoring ? (
+                  <div className="space-y-2.5 rounded-2xl border border-primary/25 bg-accent/50 p-3.5">
+                    <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-foreground">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Ruler className="size-3.5 text-primary" aria-hidden="true" />
+                        Confection Sur-mesure
+                      </span>
+                      <span className="flex items-center gap-2">
+                        <span className="text-primary">
+                          + {formatPrice(quickViewProduct.tailoringSurcharge ?? 0, currency)}
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={quickViewCustom}
+                          onChange={(e) => setQuickViewCustom(e.target.checked)}
+                          className="size-4 accent-primary"
+                        />
+                      </span>
+                    </label>
+
+                    {quickViewCustom ? (
+                      <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+                        <input
+                          type="text"
+                          value={measurements.shoulders || ''}
+                          onChange={(e) =>
+                            setMeasurements((m) => ({ ...m, shoulders: e.target.value }))
+                          }
+                          placeholder="Épaules (cm)"
+                          className="h-8 rounded-lg border border-border bg-background px-2.5 outline-none focus:border-primary"
+                        />
+                        <input
+                          type="text"
+                          value={measurements.chest || ''}
+                          onChange={(e) =>
+                            setMeasurements((m) => ({ ...m, chest: e.target.value }))
+                          }
+                          placeholder="Poitrine (cm)"
+                          className="h-8 rounded-lg border border-border bg-background px-2.5 outline-none focus:border-primary"
+                        />
+                        <input
+                          type="text"
+                          value={measurements.length || ''}
+                          onChange={(e) =>
+                            setMeasurements((m) => ({ ...m, length: e.target.value }))
+                          }
+                          placeholder="Longueur (cm)"
+                          className="h-8 rounded-lg border border-border bg-background px-2.5 outline-none focus:border-primary"
+                        />
+                        <input
+                          type="text"
+                          value={measurements.sleeve || ''}
+                          onChange={(e) =>
+                            setMeasurements((m) => ({ ...m, sleeve: e.target.value }))
+                          }
+                          placeholder="Manche (cm)"
+                          className="h-8 rounded-lg border border-border bg-background px-2.5 outline-none focus:border-primary"
+                        />
+                        <input
+                          type="text"
+                          value={measurements.styleNote || ''}
+                          onChange={(e) =>
+                            setMeasurements((m) => ({ ...m, styleNote: e.target.value }))
+                          }
+                          placeholder="Coupe / broderie souhaitée..."
+                          className="col-span-2 h-8 rounded-lg border border-border bg-background px-2.5 outline-none focus:border-primary"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {/* PACK "COMPLÉTER LE LOOK" */}
+                {(quickViewProduct.bundleProductIds?.length ?? 0) > 0 ? (
+                  <div className="space-y-2 rounded-2xl border border-border bg-muted/40 p-3">
+                    <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Gift className="size-3.5 text-primary" aria-hidden="true" />
+                      Complétez votre tenue (-{quickViewProduct.bundleDiscountPercent ?? 10}%)
+                    </p>
+                    <div className="space-y-1.5">
+                      {quickViewProduct.bundleProductIds!.map((cid) => {
+                        const companion = localProducts.find((p) => String(p.id) === cid)
+                        if (!companion || (companion.stock === 0 && !companion.isPreorder)) {
+                          return null
+                        }
+                        const pct = quickViewProduct.bundleDiscountPercent ?? 10
+                        const packPrice = Math.round(companion.price * (1 - pct / 100))
+                        return (
+                          <div
+                            key={cid}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-background px-2.5 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-foreground">
+                                {companion.name}
+                              </p>
+                              <p className="text-[11px] text-primary">
+                                {formatPrice(packPrice, currency)}{' '}
+                                <span className="text-muted-foreground line-through">
+                                  {formatPrice(companion.price, currency)}
+                                </span>
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                addToCart(quickViewProduct.id, quickViewQty, false, quickViewVariant, quickViewCustom)
+                                addToCart(companion.id, 1, true)
+                                setQuickViewProduct(null)
+                              }}
+                              className="shrink-0 rounded-lg bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary hover:text-primary-foreground"
+                            >
+                              + Ajouter pack
+                            </button>
+                          </div>
                         )
                       })}
                     </div>
@@ -849,13 +1146,24 @@ export default function StorefrontClient({
                     <Button
                       type="button"
                       onClick={() => {
-                        addToCart(quickViewProduct.id, quickViewQty, true, quickViewVariant)
+                        addToCart(
+                          quickViewProduct.id,
+                          quickViewQty,
+                          true,
+                          quickViewVariant,
+                          quickViewCustom
+                        )
                         setQuickViewProduct(null)
                       }}
                       className="h-12 w-full rounded-xl text-sm font-semibold"
                     >
                       Ajouter au panier —{' '}
-                      {formatPrice(quickViewProduct.price * quickViewQty, currency)}
+                      {formatPrice(
+                        (quickViewProduct.price +
+                          (quickViewCustom ? quickViewProduct.tailoringSurcharge ?? 0 : 0)) *
+                          quickViewQty,
+                        currency
+                      )}
                     </Button>
                   </>
                 ) : (
@@ -909,8 +1217,16 @@ export default function StorefrontClient({
                 Commande #{lastOrderReceipt.orderNumber} enregistrée !
               </h3>
               <p className="max-w-xs text-sm text-muted-foreground">
-                Votre commande est enregistrée dans notre système et s&apos;ouvre sur WhatsApp.
+                Vous pouvez payer immédiatement par Wave / Bankily ou confirmer sur WhatsApp.
               </p>
+              <Link
+                href={lastOrderReceipt.paymentUrl}
+                onClick={() => setIsCartOpen(false)}
+                className="inline-flex items-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground shadow-md hover:bg-primary/90"
+              >
+                <Smartphone className="size-4" aria-hidden="true" />
+                Régler par Wave / Bankily
+              </Link>
               <a
                 href={lastOrderReceipt.whatsappUrl}
                 target="_blank"
@@ -948,9 +1264,27 @@ export default function StorefrontClient({
             </div>
           ) : (
             <div className="space-y-5">
-              {lines.map(({ id, variant, qty, product }) => (
+              {/* Barre de progression livraison offerte */}
+              <div className="rounded-xl border border-primary/20 bg-accent/50 p-3 text-xs">
+                {remainingForFreeDelivery > 0 ? (
+                  <p className="font-medium text-foreground">
+                    Plus que{' '}
+                    <strong className="text-primary">
+                      {formatPrice(remainingForFreeDelivery, currency)}
+                    </strong>{' '}
+                    pour bénéficier de la livraison offerte (Dakar / Nouakchott)
+                  </p>
+                ) : (
+                  <p className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                    <Truck className="size-4" aria-hidden="true" />
+                    Livraison offerte débloquée !
+                  </p>
+                )}
+              </div>
+
+              {lines.map(({ id, variant, isCustomTailoring, qty, product, packPct, unitPrice }) => (
                 <div
-                  key={makeLineKey(id, variant)}
+                  key={makeLineKey(id, variant, isCustomTailoring)}
                   className="flex gap-4 rounded-2xl border border-border/80 bg-card p-3"
                 >
                   <div className="relative size-20 shrink-0 overflow-hidden rounded-xl border border-border bg-muted">
@@ -970,12 +1304,18 @@ export default function StorefrontClient({
                         </h4>
                         <p className="text-xs text-muted-foreground">
                           {product.category}
-                          {variant ? ` • Taille/Var. : ${variant}` : ''}
+                          {variant ? ` • Taille : ${variant}` : ''}
+                          {isCustomTailoring ? ' • Sur-mesure' : ''}
                         </p>
+                        {packPct > 0 ? (
+                          <span className="inline-block rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            Remise pack -{packPct}%
+                          </span>
+                        ) : null}
                       </div>
                       <button
                         type="button"
-                        onClick={() => removeLine(id, variant)}
+                        onClick={() => removeLine(id, variant, isCustomTailoring)}
                         aria-label={`Retirer ${product.name}`}
                         className="p-1 text-muted-foreground transition-colors hover:text-destructive"
                       >
@@ -987,7 +1327,7 @@ export default function StorefrontClient({
                       <div className="flex items-center rounded-lg border border-border bg-muted/50 p-0.5">
                         <button
                           type="button"
-                          onClick={() => updateQty(id, variant, -1)}
+                          onClick={() => updateQty(id, variant, isCustomTailoring, -1)}
                           aria-label="Retirer un exemplaire"
                           className="flex size-7 items-center justify-center rounded-md bg-background text-foreground shadow-sm transition-colors hover:bg-accent"
                         >
@@ -996,7 +1336,7 @@ export default function StorefrontClient({
                         <span className="w-7 text-center text-xs font-semibold">{qty}</span>
                         <button
                           type="button"
-                          onClick={() => updateQty(id, variant, 1)}
+                          onClick={() => updateQty(id, variant, isCustomTailoring, 1)}
                           aria-label="Ajouter un exemplaire"
                           className="flex size-7 items-center justify-center rounded-md bg-background text-foreground shadow-sm transition-colors hover:bg-accent"
                         >
@@ -1005,12 +1345,48 @@ export default function StorefrontClient({
                       </div>
 
                       <p className="text-sm font-bold text-primary">
-                        {formatPrice(product.price * qty, currency)}
+                        {formatPrice(unitPrice * qty, currency)}
                       </p>
                     </div>
                   </div>
                 </div>
               ))}
+
+              {/* Cross-sell "Compléter le look" */}
+              {cartSuggestions.length > 0 ? (
+                <div className="space-y-2 rounded-2xl border border-border bg-muted/30 p-3.5">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <Gift className="size-3.5 text-primary" aria-hidden="true" />
+                    Complétez votre tenue à prix pack
+                  </p>
+                  <div className="space-y-2">
+                    {cartSuggestions.map(({ product: comp, discountPct }) => (
+                      <div
+                        key={comp.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-background px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-foreground">{comp.name}</p>
+                          <p className="text-[11px] text-primary">
+                            {formatPrice(
+                              Math.round(comp.price * (1 - discountPct / 100)),
+                              currency
+                            )}{' '}
+                            (-{discountPct}%)
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => addToCart(comp.id, 1, false)}
+                          className="shrink-0 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground"
+                        >
+                          + Ajouter
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
 
               {/* Informations client sans inscription obligatoire */}
               <div className="space-y-3 rounded-2xl border border-border bg-muted/40 p-4">
@@ -1063,29 +1439,42 @@ export default function StorefrontClient({
         </div>
 
         {lines.length > 0 ? (
-          <div className="border-t border-border bg-card p-6 shadow-[0_-4px_15px_-5px_rgba(0,0,0,0.05)]">
+          <div className="space-y-2.5 border-t border-border bg-card p-6 shadow-[0_-4px_15px_-5px_rgba(0,0,0,0.05)]">
             {orderError ? (
-              <p role="alert" className="mb-3 rounded-lg bg-destructive/10 p-2.5 text-xs font-medium text-destructive">
+              <p
+                role="alert"
+                className="rounded-lg bg-destructive/10 p-2.5 text-xs font-medium text-destructive"
+              >
                 {orderError}
               </p>
             ) : null}
 
-            <div className="mb-2 flex items-center justify-between text-base font-bold">
-              <span className="text-foreground">Total estimé</span>
+            <div className="flex items-center justify-between text-base font-bold">
+              <span className="text-foreground">Total commande</span>
               <span className="text-lg text-primary">{formatPrice(total, currency)}</span>
             </div>
-            <p className="mb-4 text-xs text-muted-foreground">
-              Paiement &amp; livraison confirmés ensemble sur WhatsApp.
-            </p>
+
             <Button
               type="button"
-              onClick={sendWhatsAppOrder}
-              disabled={isSubmitting}
-              className="h-13 w-full gap-2 rounded-2xl bg-[#25D366] text-base font-bold text-white shadow-lg shadow-[#25D366]/20 transition-all hover:bg-[#128C7E] disabled:opacity-60"
+              onClick={() => submitOrder('online')}
+              disabled={checkoutMode !== null}
+              className="h-12 w-full gap-2 rounded-2xl bg-primary text-sm font-bold text-primary-foreground shadow-md hover:bg-primary/90 disabled:opacity-60"
             >
-              <MessageCircle className="size-5" aria-hidden="true" />
-              {isSubmitting ? 'Préparation en cours...' : 'Commander sur WhatsApp'}
-              <ArrowRight className="size-5" aria-hidden="true" />
+              <Smartphone className="size-4.5" aria-hidden="true" />
+              {checkoutMode === 'online'
+                ? 'Création du paiement...'
+                : 'Payer en ligne (Wave / Bankily)'}
+              <ArrowRight className="size-4" aria-hidden="true" />
+            </Button>
+
+            <Button
+              type="button"
+              onClick={() => submitOrder('whatsapp')}
+              disabled={checkoutMode !== null}
+              className="h-11 w-full gap-2 rounded-2xl bg-[#25D366] text-sm font-bold text-white shadow-sm hover:bg-[#128C7E] disabled:opacity-60"
+            >
+              <MessageCircle className="size-4.5" aria-hidden="true" />
+              {checkoutMode === 'whatsapp' ? 'Préparation...' : 'Finaliser sur WhatsApp'}
             </Button>
           </div>
         ) : null}

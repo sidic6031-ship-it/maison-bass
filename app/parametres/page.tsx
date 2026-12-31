@@ -3,6 +3,7 @@ import { AppShell } from '@/components/app-shell'
 import { DbOfflineBanner } from '@/components/db-offline-banner'
 import { SettingsClient } from '@/components/parametres/settings-client'
 import { safeDbQuery } from '@/lib/db-safe'
+import { isMoosylApiConfigured, isWaveApiConfigured } from '@/lib/payments'
 import prisma from '@/lib/prisma'
 
 export const dynamic = 'force-dynamic'
@@ -28,18 +29,29 @@ export default async function ParametresPage() {
     whatsapp: shop?.whatsapp || '221787173264',
     message: shop?.message || 'Bonjour, je souhaite commander depuis Maison B.A.S.S :',
     currency: (shop?.currency === 'MRU' ? 'MRU' : 'XOF') as 'XOF' | 'MRU',
+    waveNumber: shop?.waveNumber || '787173264',
+    wavePaymentLink: shop?.wavePaymentLink || '',
+    bankilyPhone: shop?.bankilyPhone || '41023581',
+    bankilyMerchantCode: shop?.bankilyMerchantCode || '',
+    orangeMoneyNumber: shop?.orangeMoneyNumber || '',
   }
 
   return (
     <AppShell
       title="Paramètres"
-      subtitle="Configuration de la boutique, WhatsApp et sécurité des accès"
+      subtitle="Configuration de la boutique, Wave, Bankily, WhatsApp et sécurité des accès"
     >
       {shopOffline || staffOffline ? <DbOfflineBanner /> : null}
       <SettingsClient
         initialShop={initialShop}
         staffAccounts={staff}
         currentRole={currentRole}
+        gatewayStatus={{
+          waveApiReady: isWaveApiConfigured(),
+          waveWebhookReady: Boolean(process.env.WAVE_WEBHOOK_SECRET?.trim()),
+          moosylApiReady: isMoosylApiConfigured(),
+          moosylWebhookReady: Boolean(process.env.MOOSYL_WEBHOOK_SECRET?.trim()),
+        }}
       />
     </AppShell>
   )
