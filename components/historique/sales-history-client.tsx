@@ -11,6 +11,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Lock,
   MessageCircle,
   PackageCheck,
   Printer,
@@ -56,6 +57,7 @@ export interface HistorySale {
   paymentStatus?: string
   paymentMethod: string
   source: 'Caisse' | 'En ligne'
+  branch?: string
   cashierName?: string | null
   items: HistorySaleItem[]
 }
@@ -66,11 +68,13 @@ export interface HistoryOrder {
   customerName: string
   customerPhone: string | null
   deliveryCity: string
+  branch?: string
   currency: string
   paymentMethod: string
   paymentStatus?: string
   paymentReference?: string | null
   amountPaid?: number
+  affiliateCode?: string | null
   tailoringDetails?: TailoringMeasurements | null
   status: 'PENDING' | 'CONFIRMED' | 'DELIVERED' | 'CANCELLED'
   saleId: string | null
@@ -79,8 +83,27 @@ export interface HistoryOrder {
   createdAt: string
 }
 
+export interface HistoryRegisterSession {
+  id: string
+  branch: string
+  openedBy: string
+  closedBy: string | null
+  openingFloat: number
+  expectedCash: number
+  expectedWave: number
+  expectedOrangeMoney: number
+  expectedBankily: number
+  expectedCard: number
+  countedCash: number | null
+  cashVariance: number | null
+  status: 'OPEN' | 'CLOSED'
+  notes: string | null
+  openedAt: string
+  closedAt: string | null
+}
+
 type PeriodFilter = 'all' | 'today' | 'week' | 'month' | 'year'
-type HistoryTab = 'sales' | 'orders'
+type HistoryTab = 'sales' | 'orders' | 'sessions'
 
 const PERIOD_TABS: Array<{ id: PeriodFilter; label: string }> = [
   { id: 'all', label: 'Tout' },
@@ -136,9 +159,11 @@ function PaymentBadge({ method }: { method: string }) {
 export function SalesHistoryClient({
   initialSales,
   initialOrders = [],
+  initialSessions = [],
 }: {
   initialSales: HistorySale[]
   initialOrders?: HistoryOrder[]
+  initialSessions?: HistoryRegisterSession[]
 }) {
   const router = useRouter()
   const { currency } = useCurrency()
@@ -368,6 +393,20 @@ export function SalesHistoryClient({
               </span>
             ) : null}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'sessions'}
+            onClick={() => setActiveTab('sessions')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all sm:text-sm ${
+              activeTab === 'sessions'
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Lock className="size-4 text-primary" aria-hidden="true" />
+            <span>Clôtures de caisse ({initialSessions.length})</span>
+          </button>
         </div>
       </div>
 
@@ -545,7 +584,120 @@ export function SalesHistoryClient({
       </div>
 
       {/* 3. CONTENU SELON ONGLET */}
-      {activeTab === 'orders' ? (
+      {activeTab === 'sessions' ? (
+        <Card className="border-border print:hidden">
+          <CardHeader>
+            <CardTitle className="text-base">Journal des caisses (Fond de caisse &amp; Clôtures)</CardTitle>
+            <CardDescription>
+              Suivi des ouvertures et clôtures par boutique (Dakar / Nouakchott) avec contrôle d&apos;écart espèces.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {initialSessions.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-14 text-center">
+                <Lock className="size-10 text-muted-foreground/30" aria-hidden="true" />
+                <p className="mt-3 text-base font-medium text-foreground">
+                  Aucune session de caisse enregistrée
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Ouvrez un fond de caisse depuis la page /caisse pour démarrer le suivi.
+                </p>
+              </div>
+            ) : (
+              <div className="grid gap-4">
+                {initialSessions.map((sess) => (
+                  <div
+                    key={sess.id}
+                    className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline" className="font-semibold">
+                          {sess.branch}
+                        </Badge>
+                        {sess.status === 'OPEN' ? (
+                          <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                            Ouverte
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary">Clôturée</Badge>
+                        )}
+                        <span className="text-xs text-muted-foreground">
+                          Ouverte par <strong>{sess.openedBy}</strong> le{' '}
+                          {new Date(sess.openedAt).toLocaleString('fr-FR', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </span>
+                      </div>
+                      {sess.closedAt ? (
+                        <span className="text-xs text-muted-foreground">
+                          Clôturée par <strong>{sess.closedBy}</strong> le{' '}
+                          {new Date(sess.closedAt).toLocaleString('fr-FR', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 rounded-xl bg-muted/35 p-3 text-xs sm:grid-cols-6">
+                      <div>
+                        <p className="text-muted-foreground">Fond initial</p>
+                        <p className="font-semibold tabular-nums">
+                          {formatPrice(sess.openingFloat, currency)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Espèces attendues</p>
+                        <p className="font-semibold tabular-nums">
+                          {formatPrice(sess.expectedCash, currency)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Wave</p>
+                        <p className="font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
+                          {formatPrice(sess.expectedWave, currency)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Bankily</p>
+                        <p className="font-semibold text-teal-600 dark:text-teal-400 tabular-nums">
+                          {formatPrice(sess.expectedBankily, currency)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Compté tiroir</p>
+                        <p className="font-bold tabular-nums">
+                          {sess.countedCash !== null
+                            ? formatPrice(sess.countedCash, currency)
+                            : 'En cours'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Écart</p>
+                        <p
+                          className={`font-bold tabular-nums ${
+                            sess.cashVariance === null
+                              ? 'text-muted-foreground'
+                              : sess.cashVariance === 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {sess.cashVariance !== null
+                            ? `${sess.cashVariance >= 0 ? '+' : ''}${formatPrice(sess.cashVariance, currency)}`
+                            : '—'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : activeTab === 'orders' ? (
         <Card className="border-border print:hidden">
           <CardHeader>
             <CardTitle className="text-base">Commandes boutique en ligne (/boutique)</CardTitle>

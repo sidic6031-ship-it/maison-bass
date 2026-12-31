@@ -196,4 +196,49 @@ export const PAYMENT_METHOD_OPTIONS = [
   'WhatsApp',
 ] as const
 
+export const BRANCH_OPTIONS = ['Dakar', 'Nouakchott'] as const
+export type BranchName = (typeof BRANCH_OPTIONS)[number]
+
+/**
+ * Normalise une ville / chaîne en boutique ("Dakar" ou "Nouakchott").
+ */
+export function resolveBranchFromCity(city?: string | null): BranchName {
+  const c = (city || '').toLowerCase()
+  if (c.includes('nouakchott') || c.includes('mauritanie')) return 'Nouakchott'
+  return 'Dakar'
+}
+
+/**
+ * Répartit proportionnellement un stock global vers Dakar / Nouakchott lorsque les compteurs par boutique sont vides.
+ */
+export function splitBranchStock(
+  totalStock: number,
+  stockDakar: number,
+  stockNouakchott: number
+): { dakar: number; nouakchott: number } {
+  const safeTotal = Math.max(0, Math.floor(totalStock))
+  const safeD = Math.max(0, Math.floor(stockDakar))
+  const safeN = Math.max(0, Math.floor(stockNouakchott))
+  if (safeD + safeN > 0) {
+    return { dakar: safeD, nouakchott: safeN }
+  }
+  if (safeTotal === 0) return { dakar: 0, nouakchott: 0 }
+  const dakar = Math.ceil(safeTotal * 0.6)
+  return { dakar, nouakchott: safeTotal - dakar }
+}
+
+/**
+ * Génère un code promo / parrainage propre à partir d'un prénom ou numéro.
+ */
+export function buildReferralCode(nameOrPhone: string): string {
+  const letters = nameOrPhone
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z]/g, '')
+    .toUpperCase()
+    .slice(0, 4)
+  const suffix = Math.random().toString(36).toUpperCase().slice(2, 5)
+  return `MBS-${letters || 'VIP'}${suffix}`
+}
+
 export type OrderStatus = 'PENDING' | 'CONFIRMED' | 'DELIVERED' | 'CANCELLED'

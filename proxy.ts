@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
-const PROTECTED_PREFIXES = ['/caisse', '/stocks', '/clients', '/historique', '/parametres', '/alertes']
+const PROTECTED_PREFIXES = ['/caisse', '/stocks', '/clients', '/marketing', '/historique', '/parametres', '/alertes']
 
 function isProtectedPath(path: string): boolean {
   if (path === '/') return true

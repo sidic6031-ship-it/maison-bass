@@ -44,6 +44,10 @@ export default async function DashboardPage() {
     { data: pendingOrdersCount, dbOffline: ordersOffline },
     { data: submittedProofsCount },
     { data: customerDebtAgg },
+    { data: abandonedCartsCount },
+    { data: inTransitTransfersCount },
+    { data: openRegistersCount },
+    { data: topAffiliates },
   ] = await Promise.all([
     safeDbQuery(
       () =>
@@ -80,6 +84,43 @@ export default async function DashboardPage() {
         }),
       { _sum: { debtBalance: 0 } }
     ),
+    safeDbQuery(
+      () =>
+        prisma.abandonedCart.count({
+          where: { recovered: false },
+        }),
+      0
+    ),
+    safeDbQuery(
+      () =>
+        prisma.stockTransfer.count({
+          where: { status: 'IN_TRANSIT' },
+        }),
+      0
+    ),
+    safeDbQuery(
+      () =>
+        prisma.cashRegisterSession.count({
+          where: { status: 'OPEN' },
+        }),
+      0
+    ),
+    safeDbQuery(
+      () =>
+        prisma.affiliateCode.findMany({
+          where: { usesCount: { gt: 0 } },
+          orderBy: { totalSalesMru: 'desc' },
+          take: 4,
+          select: {
+            code: true,
+            ownerName: true,
+            usesCount: true,
+            totalSalesMru: true,
+            commissionEarnedMru: true,
+          },
+        }),
+      []
+    ),
   ])
 
   const formattedSales = sales.map((sale) => ({
@@ -89,6 +130,7 @@ export default async function DashboardPage() {
     costTotal: isAdmin ? sale.costTotal : null,
     paymentMethod: sale.paymentMethod || 'Espèces',
     source: (sale.source === 'ONLINE' ? 'ONLINE' : 'POS') as 'POS' | 'ONLINE',
+    branch: (sale.branch === 'Nouakchott' ? 'Nouakchott' : 'Dakar') as 'Dakar' | 'Nouakchott',
     items: parseSaleItems(sale.items, isAdmin),
   }))
 
@@ -109,6 +151,10 @@ export default async function DashboardPage() {
       pendingOrdersCount={pendingOrdersCount}
       submittedProofsCount={submittedProofsCount}
       openCreditDebt={Number(customerDebtAgg._sum.debtBalance || 0)}
+      abandonedCartsCount={abandonedCartsCount}
+      inTransitTransfersCount={inTransitTransfersCount}
+      openRegistersCount={openRegistersCount}
+      topAffiliates={topAffiliates}
       isAdmin={isAdmin}
       dbOffline={salesOffline || productsOffline || ordersOffline}
     />

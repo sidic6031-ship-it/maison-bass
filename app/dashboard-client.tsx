@@ -24,6 +24,7 @@ interface SaleRecord {
   costTotal: number | null
   paymentMethod: string
   source: 'POS' | 'ONLINE'
+  branch?: 'Dakar' | 'Nouakchott'
   items: Array<{
     id?: string
     name?: string
@@ -60,6 +61,10 @@ export default function DashboardClient({
   pendingOrdersCount = 0,
   submittedProofsCount = 0,
   openCreditDebt = 0,
+  abandonedCartsCount = 0,
+  inTransitTransfersCount = 0,
+  openRegistersCount = 0,
+  topAffiliates = [],
   isAdmin = false,
   dbOffline = false,
 }: {
@@ -68,6 +73,16 @@ export default function DashboardClient({
   pendingOrdersCount?: number
   submittedProofsCount?: number
   openCreditDebt?: number
+  abandonedCartsCount?: number
+  inTransitTransfersCount?: number
+  openRegistersCount?: number
+  topAffiliates?: Array<{
+    code: string
+    ownerName: string
+    usesCount: number
+    totalSalesMru: number
+    commissionEarnedMru: number
+  }>
   isAdmin?: boolean
   dbOffline?: boolean
 }) {
@@ -121,6 +136,7 @@ export default function DashboardClient({
 
     const paymentBreakdownMap = new Map<string, { method: string; total: number; count: number }>()
     const channelTotals = { POS: 0, ONLINE: 0 }
+    const branchTotals = { Dakar: 0, Nouakchott: 0 }
     const productSalesMap: Record<
       string,
       { name: string; category: string; sold: number; revenue: number }
@@ -135,6 +151,9 @@ export default function DashboardClient({
 
       if (sale.source === 'ONLINE') channelTotals.ONLINE += Number(sale.total || 0)
       else channelTotals.POS += Number(sale.total || 0)
+
+      if (sale.branch === 'Nouakchott') branchTotals.Nouakchott += Number(sale.total || 0)
+      else branchTotals.Dakar += Number(sale.total || 0)
 
       let saleCost = 0
       let saleHasCost = false
@@ -286,6 +305,7 @@ export default function DashboardClient({
       marginPercent,
       paymentBreakdown,
       channelTotals,
+      branchTotals,
       topProductsData,
       chartData,
       filteredSales,
@@ -378,6 +398,41 @@ export default function DashboardClient({
           </Link>
         ) : null}
 
+        {(abandonedCartsCount > 0 || inTransitTransfersCount > 0 || openRegistersCount > 0) ? (
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Link
+              href="/marketing"
+              className="flex items-center justify-between rounded-2xl border border-border bg-card px-4 py-3 text-xs font-medium transition-colors hover:border-primary/40"
+            >
+              <span>
+                Paniers abandonnés à relancer :{' '}
+                <strong className="text-amber-600 dark:text-amber-400">{abandonedCartsCount}</strong>
+              </span>
+              <span className="text-primary">Relancer →</span>
+            </Link>
+            <Link
+              href="/stocks"
+              className="flex items-center justify-between rounded-2xl border border-border bg-card px-4 py-3 text-xs font-medium transition-colors hover:border-primary/40"
+            >
+              <span>
+                Transferts Dakar ↔ NKC en transit :{' '}
+                <strong className="text-foreground">{inTransitTransfersCount}</strong>
+              </span>
+              <span className="text-primary">Stocks →</span>
+            </Link>
+            <Link
+              href="/caisse"
+              className="flex items-center justify-between rounded-2xl border border-border bg-card px-4 py-3 text-xs font-medium transition-colors hover:border-primary/40"
+            >
+              <span>
+                Caisses ouvertes en cours :{' '}
+                <strong className="text-emerald-600 dark:text-emerald-400">{openRegistersCount}</strong>
+              </span>
+              <span className="text-primary">Caisse →</span>
+            </Link>
+          </div>
+        ) : null}
+
         {/* Barre de filtres + actions rapides mobiles */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div
@@ -450,8 +505,10 @@ export default function DashboardClient({
                     Encaissements par mode de règlement
                   </CardTitle>
                   <CardDescription>
+                    Dakar : {formatPrice(dashboardData.branchTotals.Dakar, currency)} •
+                    Nouakchott : {formatPrice(dashboardData.branchTotals.Nouakchott, currency)} •
                     Caisse POS : {formatPrice(dashboardData.channelTotals.POS, currency)} •
-                    Boutique en ligne : {formatPrice(dashboardData.channelTotals.ONLINE, currency)}
+                    En ligne : {formatPrice(dashboardData.channelTotals.ONLINE, currency)}
                   </CardDescription>
                 </div>
               </div>
@@ -489,6 +546,42 @@ export default function DashboardClient({
             <StockAlerts products={initialProducts} />
           </div>
         </div>
+
+        {/* Top Affiliés si ventes générées */}
+        {topAffiliates.length > 0 ? (
+          <Card className="border-border">
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle className="text-base">Performance des liens affiliés &amp; parrainage</CardTitle>
+                  <CardDescription>Attribution automatique via ?ref=CODE</CardDescription>
+                </div>
+                <Link href="/marketing" className="text-xs font-semibold text-primary hover:underline">
+                  Gérer dans Marketing →
+                </Link>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {topAffiliates.map((aff) => (
+                  <div
+                    key={aff.code}
+                    className="rounded-xl border border-border/80 bg-muted/30 p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-bold text-primary">{aff.code}</span>
+                      <Badge variant="secondary">{aff.usesCount} vente(s)</Badge>
+                    </div>
+                    <p className="mt-1 font-medium text-foreground">{aff.ownerName}</p>
+                    <p className="mt-1 font-bold tabular-nums">
+                      {formatPrice(aff.totalSalesMru, currency)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        ) : null}
 
         {/* Zone 3 : Top 5 + Dernières transactions */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

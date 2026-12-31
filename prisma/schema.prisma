@@ -24,28 +24,32 @@ model Shop {
   updatedAt           DateTime  @updatedAt
 }
 
-// Table Produits
+// Table Produits (avec stocks Dakar / Nouakchott / En transit + Sur-mesure / Packs / Précommandes)
 model Product {
-  id                   String     @id @default(uuid())
-  name                 String
-  description          String?
-  category             String     @default("Mode")
-  price                Float
-  purchasePrice        Float?
-  stock                Int        @default(0)
-  variants             Json?      // Tableau [{ label: string, stock: number }]
-  isPreorder           Boolean    @default(false)
-  preorderEndDate      DateTime?
-  allowCustomTailoring Boolean    @default(false)
-  tailoringSurcharge   Float      @default(0)
-  bundleProductIds     Json?      // IDs des produits conseillés pour "Compléter le look"
-  bundleDiscountPercent Int       @default(10)
-  image_url            String?
-  shopId               String
-  shop                 Shop       @relation(fields: [shopId], references: [id])
-  movements            Movement[]
-  createdAt            DateTime   @default(now())
-  updatedAt            DateTime   @updatedAt
+  id                    String          @id @default(uuid())
+  name                  String
+  description           String?
+  category              String          @default("Mode")
+  price                 Float
+  purchasePrice         Float?
+  stock                 Int             @default(0)
+  stockDakar            Int             @default(0)
+  stockNouakchott       Int             @default(0)
+  stockTransit          Int             @default(0)
+  variants              Json?           // Tableau [{ label: string, stock: number }]
+  isPreorder            Boolean         @default(false)
+  preorderEndDate       DateTime?
+  allowCustomTailoring  Boolean         @default(false)
+  tailoringSurcharge    Float           @default(0)
+  bundleProductIds      Json?           // IDs des produits conseillés pour "Compléter le look"
+  bundleDiscountPercent Int             @default(10)
+  image_url             String?
+  shopId                String
+  shop                  Shop            @relation(fields: [shopId], references: [id])
+  movements             Movement[]
+  transfers             StockTransfer[]
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
 }
 
 // Table Historique / Mouvements de stock
@@ -59,11 +63,27 @@ model Movement {
   createdAt DateTime @default(now())
 }
 
+// Transferts Inter-Boutiques Dakar <-> Nouakchott
+model StockTransfer {
+  id          String    @id @default(cuid())
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  fromBranch  String    // "Dakar" ou "Nouakchott"
+  toBranch    String    // "Nouakchott" ou "Dakar"
+  quantity    Int
+  status      String    @default("IN_TRANSIT") // "IN_TRANSIT", "RECEIVED", "CANCELLED"
+  note        String?
+  createdBy   String?
+  receivedBy  String?
+  createdAt   DateTime  @default(now())
+  receivedAt  DateTime?
+}
+
 // Utilisateurs (Gérants & Caissiers)
 model User {
   id        String   @id @default(uuid())
   email     String   @unique
-  password  String   // Mot de passe haché pour la sécurité
+  password  String
   name      String?
   role      String   @default("caissier") // "admin" ou "caissier"
   createdAt DateTime @default(now())
@@ -76,10 +96,11 @@ model Customer {
   phone         String               @unique
   name          String
   city          String?
-  measurements  Json?                // { shoulders, chest, waist, length, sleeve, styleNote }
+  measurements  Json?
   creditBalance Float                @default(0) // Avoir boutique en MRU
   debtBalance   Float                @default(0) // Crédit boutique / solde dû en MRU
   totalSpent    Float                @default(0)
+  referralCode  String?              @unique
   notes         String?
   sales         Sale[]
   orders        Order[]
@@ -88,58 +109,118 @@ model Customer {
   updatedAt     DateTime             @updatedAt
 }
 
+// Codes Affiliés (Influenceurs TikTok/Instagram) & Codes Parrainage Clients
+model AffiliateCode {
+  id                  String   @id @default(cuid())
+  code                String   @unique
+  ownerName           String
+  ownerPhone          String?
+  type                String   @default("INFLUENCER") // "INFLUENCER" ou "REFERRAL"
+  discountPercent     Int      @default(10)
+  commissionPercent   Int      @default(5)
+  referrerRewardMru   Float    @default(0)
+  usesCount           Int      @default(0)
+  totalSalesMru       Float    @default(0)
+  commissionEarnedMru Float    @default(0)
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+// Sessions d'ouverture et clôture de caisse (Fond de caisse & rapprochement)
+model CashRegisterSession {
+  id                  String    @id @default(cuid())
+  branch              String    @default("Dakar") // "Dakar" ou "Nouakchott"
+  openedBy            String
+  closedBy            String?
+  openingFloat        Float     @default(0)
+  expectedCash        Float     @default(0)
+  expectedWave        Float     @default(0)
+  expectedOrangeMoney Float     @default(0)
+  expectedBankily     Float     @default(0)
+  expectedCard        Float     @default(0)
+  countedCash         Float?
+  cashVariance        Float?
+  status              String    @default("OPEN") // "OPEN" ou "CLOSED"
+  notes               String?
+  openedAt            DateTime  @default(now())
+  closedAt            DateTime?
+}
+
+// Paniers abandonnés / brouillons avec numéro WhatsApp pour relance 1-clic
+model AbandonedCart {
+  id            String   @id @default(cuid())
+  sessionKey    String   @unique
+  customerName  String?
+  customerPhone String
+  deliveryCity  String?
+  items         Json
+  total         Float    @default(0)
+  recovered     Boolean  @default(false)
+  remindedAt    DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
 // Ventes officielles encaissées (Caisse POS & Commandes en ligne confirmées)
 model Sale {
-  id            String               @id @default(cuid())
-  total         Float
-  costTotal     Float?
-  amountPaid    Float?               // Si null, considéré totalement réglé (total)
-  paymentStatus String               @default("PAID") // "PAID", "PARTIAL", "UNPAID"
-  dueDate       DateTime?
-  paymentMethod String               @default("Espèces")
-  source        String               @default("POS") // "POS" ou "ONLINE"
-  cashierName   String?
-  customerId    String?
-  customer      Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  items         Json                 // Résumé du panier
-  payments      PaymentTransaction[]
-  createdAt     DateTime             @default(now())
+  id             String               @id @default(cuid())
+  total          Float
+  costTotal      Float?
+  amountPaid     Float?
+  paymentStatus  String               @default("PAID") // "PAID", "PARTIAL", "UNPAID"
+  dueDate        DateTime?
+  paymentMethod  String               @default("Espèces")
+  source         String               @default("POS") // "POS" ou "ONLINE"
+  branch         String               @default("Dakar") // "Dakar" ou "Nouakchott"
+  cashierName    String?
+  affiliateCode  String?
+  discountAmount Float                @default(0)
+  customerId     String?
+  customer       Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items          Json
+  payments       PaymentTransaction[]
+  createdAt      DateTime             @default(now())
 }
 
 // Commandes passées depuis la vitrine /boutique (Wave, Bankily ou WhatsApp)
 model Order {
-  id               String               @id @default(cuid())
-  orderNumber      String               @unique
-  customerName     String
-  customerPhone    String?
-  customerId       String?
-  customer         Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  deliveryCity     String
-  currency         String               @default("MRU")
-  items            Json
-  total            Float
-  amountPaid       Float                @default(0)
-  paymentMethod    String               @default("WhatsApp")
-  paymentStatus    String               @default("UNPAID") // "UNPAID", "SUBMITTED", "PARTIAL", "PAID", "FAILED"
-  paymentProvider  String?              // "WAVE_API", "WAVE_MANUAL", "MOOSYL_API", "BANKILY_MANUAL", "WHATSAPP"
+  id                String               @id @default(cuid())
+  orderNumber       String               @unique
+  customerName      String
+  customerPhone     String?
+  customerId        String?
+  customer          Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  deliveryCity      String
+  branch            String               @default("Dakar")
+  currency          String               @default("MRU")
+  items             Json
+  total             Float
+  discountAmount    Float                @default(0)
+  affiliateCode     String?
+  rewardCredited    Boolean              @default(false)
+  amountPaid        Float                @default(0)
+  paymentMethod     String               @default("WhatsApp")
+  paymentStatus     String               @default("UNPAID")
+  paymentProvider   String?
   providerSessionId String?
-  paymentReference String?
-  status           String               @default("PENDING") // PENDING, CONFIRMED, DELIVERED, CANCELLED
-  saleId           String?
-  tailoringDetails Json?                // Mensurations & coupe sur-mesure si applicable
-  notes            String?
-  payments         PaymentTransaction[]
-  createdAt        DateTime             @default(now())
-  updatedAt        DateTime             @updatedAt
+  paymentReference  String?
+  status            String               @default("PENDING") // PENDING, CONFIRMED, DELIVERED, CANCELLED
+  saleId            String?
+  tailoringDetails  Json?
+  notes             String?
+  payments          PaymentTransaction[]
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
 }
 
-// Journal des transactions de paiement (Wave, Bankily, Tranches Crédit Boutique)
+// Journal des transactions de paiement
 model PaymentTransaction {
   id          String    @id @default(cuid())
   amount      Float
   currency    String    @default("XOF")
-  provider    String    // "WAVE_API", "WAVE_MANUAL", "MOOSYL_API", "BANKILY_MANUAL", "CASH", "ORANGE_MONEY", "CARTE"
-  status      String    @default("PENDING") // "PENDING", "SUBMITTED", "COMPLETED", "FAILED"
+  provider    String
+  status      String    @default("PENDING")
   externalRef String?
   checkoutUrl String?
   rawPayload  Json?

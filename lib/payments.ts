@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
+import { applyAffiliateRewardsTx } from '@/lib/affiliates'
 
 export const FCFA_PER_MRU_RATE = 15
 
@@ -330,7 +331,10 @@ export async function finalizeOrderOnlinePayment(params: {
           paymentStatus: isFullyPaid ? 'PAID' : 'PARTIAL',
           paymentMethod: params.paymentMethodLabel,
           source: 'ONLINE',
+          branch: order.branch || 'Dakar',
           cashierName: `${order.customerName} (${params.paymentMethodLabel})`,
+          affiliateCode: order.affiliateCode,
+          discountAmount: order.discountAmount,
           customerId: order.customerId,
           items: items as unknown as Prisma.InputJsonValue,
         },
@@ -370,6 +374,16 @@ export async function finalizeOrderOnlinePayment(params: {
         saleId,
       },
     })
+
+    if (isFullyPaid) {
+      await applyAffiliateRewardsTx(tx, {
+        id: updatedOrder.id,
+        total: updatedOrder.total,
+        affiliateCode: updatedOrder.affiliateCode,
+        rewardCredited: updatedOrder.rewardCredited,
+        customerId: updatedOrder.customerId,
+      })
+    }
 
     // Met à jour la transaction en attente ou en crée une
     const pendingTx = await tx.paymentTransaction.findFirst({
@@ -411,6 +425,7 @@ export async function finalizeOrderOnlinePayment(params: {
 
   revalidatePath('/historique')
   revalidatePath('/clients')
+  revalidatePath('/marketing')
   revalidatePath('/boutique')
   revalidatePath('/')
   revalidatePath(`/paiement/${result.order.orderNumber}`)

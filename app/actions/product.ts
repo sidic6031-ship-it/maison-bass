@@ -12,6 +12,7 @@ import {
   parseVariants,
   PRODUCT_CATEGORIES,
   resolveStockWithVariants,
+  splitBranchStock,
   toVariantsJson,
 } from '@/lib/catalog'
 
@@ -57,6 +58,8 @@ export async function addProductAction(
     category?: string
     purchasePrice?: string | number | null
     variantsJson?: string | null
+    stockDakar?: number
+    stockNouakchott?: number
     isPreorder?: boolean
     preorderEndDate?: string | null
     allowCustomTailoring?: boolean
@@ -86,7 +89,19 @@ export async function addProductAction(
 
   const cleanData = validation.data
   const parsedVariants = parseVariants(options?.variantsJson)
-  const finalStock = resolveStockWithVariants(cleanData.stock, parsedVariants)
+  const rawTotalStock = resolveStockWithVariants(cleanData.stock, parsedVariants)
+  const hasExplicitBranches =
+    options?.stockDakar !== undefined || options?.stockNouakchott !== undefined
+  const branchAlloc = hasExplicitBranches
+    ? {
+        dakar: Math.max(0, Math.floor(Number(options?.stockDakar ?? 0))),
+        nouakchott: Math.max(0, Math.floor(Number(options?.stockNouakchott ?? 0))),
+      }
+    : splitBranchStock(rawTotalStock, 0, 0)
+  const finalStock =
+    hasExplicitBranches && parsedVariants.length === 0
+      ? branchAlloc.dakar + branchAlloc.nouakchott
+      : rawTotalStock
   const finalCategory = normalizeCategory(
     cleanData.category,
     cleanData.name,
@@ -130,6 +145,9 @@ export async function addProductAction(
           price: cleanData.price,
           purchasePrice: finalPurchasePrice,
           stock: finalStock,
+          stockDakar: branchAlloc.dakar,
+          stockNouakchott: branchAlloc.nouakchott,
+          stockTransit: 0,
           variants: parsedVariants.length > 0 ? toVariantsJson(parsedVariants) : undefined,
           isPreorder: Boolean(options?.isPreorder),
           preorderEndDate:
@@ -172,7 +190,8 @@ export async function addProductAction(
 export async function adjustProductStockAction(
   id: string,
   nextStock: number,
-  variantLabel?: string
+  variantLabel?: string,
+  branch?: 'Dakar' | 'Nouakchott'
 ) {
   const role = await getStaffRole()
   if (!role) {
@@ -190,9 +209,17 @@ export async function adjustProductStockAction(
       if (!existing) throw new Error('Produit introuvable.')
 
       const currentVariants = parseVariants(existing.variants)
+      const currentBranches = splitBranchStock(
+        existing.stock,
+        existing.stockDakar,
+        existing.stockNouakchott
+      )
+
       let finalStock = safeStock
       let updatedVariants = currentVariants
       let delta = safeStock - existing.stock
+      let nextDakar = currentBranches.dakar
+      let nextNkc = currentBranches.nouakchott
 
       if (variantLabel && currentVariants.length > 0) {
         const target = currentVariants.find(
@@ -202,12 +229,39 @@ export async function adjustProductStockAction(
         delta = safeStock - target.stock
         updatedVariants = applyVariantDelta(currentVariants, variantLabel, delta, existing.name)
         finalStock = resolveStockWithVariants(existing.stock, updatedVariants)
+
+        const targetBranch = branch || 'Dakar'
+        if (targetBranch === 'Nouakchott') {
+          nextNkc = Math.max(0, nextNkc + delta)
+        } else {
+          nextDakar = Math.max(0, nextDakar + delta)
+        }
+      } else if (branch === 'Nouakchott') {
+        delta = safeStock - currentBranches.nouakchott
+        nextNkc = safeStock
+        finalStock = nextDakar + nextNkc
+      } else {
+        // Ajustement Dakar ou global : on met à jour Dakar et recalcule le total
+        if (branch === 'Dakar') {
+          delta = safeStock - currentBranches.dakar
+          nextDakar = safeStock
+          finalStock = nextDakar + nextNkc
+        } else {
+          delta = safeStock - existing.stock
+          nextDakar = Math.max(0, currentBranches.dakar + delta)
+          if (nextDakar + nextNkc !== safeStock) {
+            nextDakar = Math.max(0, safeStock - nextNkc)
+          }
+          finalStock = nextDakar + nextNkc
+        }
       }
 
       await tx.product.update({
         where: { id },
         data: {
           stock: finalStock,
+          stockDakar: nextDakar,
+          stockNouakchott: nextNkc,
           ...(variantLabel && currentVariants.length > 0
             ? { variants: toVariantsJson(updatedVariants) }
             : {}),
@@ -220,8 +274,8 @@ export async function adjustProductStockAction(
             type: delta > 0 ? 'IN' : 'OUT',
             quantity: Math.abs(delta),
             reason: variantLabel
-              ? `Ajustement inventaire (${variantLabel})`
-              : 'Ajustement rapide inventaire',
+              ? `Ajustement inventaire (${variantLabel}${branch ? ` • ${branch}` : ''})`
+              : `Ajustement rapide inventaire${branch ? ` (${branch})` : ''}`,
             productId: id,
           },
         })
@@ -301,12 +355,35 @@ export async function updateProductAction(id: string, formData: FormData) {
     }
 
     const parsedVariants = parseVariants(rawVariantsJson ? String(rawVariantsJson) : null)
-    const finalStock = resolveStockWithVariants(rawStock, parsedVariants)
+    const rawDakar = formData.get('stockDakar')
+    const rawNkc = formData.get('stockNouakchott')
+    const hasBranchInputs = rawDakar !== null || rawNkc !== null
+    const parsedDakar = Math.max(0, parseInt(String(rawDakar || '0'), 10) || 0)
+    const parsedNkc = Math.max(0, parseInt(String(rawNkc || '0'), 10) || 0)
+
+    const finalStock =
+      parsedVariants.length > 0
+        ? resolveStockWithVariants(rawStock, parsedVariants)
+        : hasBranchInputs
+          ? parsedDakar + parsedNkc
+          : rawStock
     const finalCategory = normalizeCategory(rawCategory || undefined, name, description)
 
     await prisma.$transaction(async (tx) => {
       const existing = await tx.product.findUnique({ where: { id } })
       if (!existing) throw new Error('Produit introuvable.')
+
+      const existingBranches = splitBranchStock(
+        existing.stock,
+        existing.stockDakar,
+        existing.stockNouakchott
+      )
+      const finalBranches = hasBranchInputs
+        ? {
+            dakar: parsedDakar,
+            nouakchott: parsedNkc,
+          }
+        : splitBranchStock(finalStock, existingBranches.dakar, existingBranches.nouakchott)
 
       let purchasePriceUpdate: number | null | undefined = undefined
       if (role === 'admin' && rawPurchasePrice !== null) {
@@ -331,6 +408,8 @@ export async function updateProductAction(id: string, formData: FormData) {
           price,
           ...(purchasePriceUpdate !== undefined ? { purchasePrice: purchasePriceUpdate } : {}),
           stock: finalStock,
+          stockDakar: finalBranches.dakar,
+          stockNouakchott: finalBranches.nouakchott,
           variants: parsedVariants.length > 0 ? toVariantsJson(parsedVariants) : [],
           isPreorder,
           preorderEndDate:

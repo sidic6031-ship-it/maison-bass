@@ -8,9 +8,11 @@ import {
   applyVariantDelta,
   parseVariants,
   resolveStockWithVariants,
+  splitBranchStock,
   toVariantsJson,
   type OrderStatus,
 } from '@/lib/catalog'
+import { applyAffiliateRewardsTx } from '@/lib/affiliates'
 
 interface StoredOrderItem {
   id?: string
@@ -42,6 +44,7 @@ function revalidateOrderPaths() {
   revalidatePath('/caisse')
   revalidatePath('/boutique')
   revalidatePath('/clients')
+  revalidatePath('/marketing')
   revalidatePath('/')
 }
 
@@ -97,10 +100,25 @@ export async function updateOrderStatusAction(
               ? resolveStockWithVariants(product.stock + qty, nextVariants)
               : product.stock + qty
 
+          const currentBranches = splitBranchStock(
+            product.stock,
+            product.stockDakar,
+            product.stockNouakchott
+          )
+          const orderBranch = order.branch === 'Nouakchott' ? 'Nouakchott' : 'Dakar'
+          const nextDakar =
+            orderBranch === 'Dakar' ? currentBranches.dakar + qty : currentBranches.dakar
+          const nextNkc =
+            orderBranch === 'Nouakchott'
+              ? currentBranches.nouakchott + qty
+              : currentBranches.nouakchott
+
           await tx.product.update({
             where: { id: product.id },
             data: {
               stock: nextStock,
+              stockDakar: nextDakar,
+              stockNouakchott: nextNkc,
               ...(currentVariants.length > 0 ? { variants: toVariantsJson(nextVariants) } : {}),
             },
           })
@@ -172,7 +190,10 @@ export async function updateOrderStatusAction(
             paymentStatus: 'PAID',
             paymentMethod: effectiveMethod,
             source: 'ONLINE',
+            branch: order.branch || 'Dakar',
             cashierName: `${order.customerName} (${cashierName})`,
+            affiliateCode: order.affiliateCode,
+            discountAmount: order.discountAmount,
             customerId: order.customerId,
             items: normalizedSaleItems as unknown as Prisma.InputJsonValue,
           },
@@ -215,6 +236,15 @@ export async function updateOrderStatusAction(
           saleId,
         },
       })
+
+      await applyAffiliateRewardsTx(tx, {
+        id: order.id,
+        total: order.total,
+        affiliateCode: order.affiliateCode,
+        rewardCredited: order.rewardCredited,
+        customerId: order.customerId,
+      })
+
       return order.orderNumber
     })
 

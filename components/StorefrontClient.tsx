@@ -33,6 +33,7 @@ import { ThemeToggle } from '@/components/theme-provider'
 import { formatPrice, LOW_STOCK_THRESHOLD } from '@/lib/data'
 import { type ProductVariant, type TailoringMeasurements } from '@/lib/catalog'
 import { processOrder } from '@/app/actions'
+import { validatePromoCodeAction } from '@/app/actions/marketing'
 
 type CartLine = {
   id: string | number
@@ -123,9 +124,11 @@ function formatPreorderCountdown(iso?: string | null): string | null {
 export default function StorefrontClient({
   initialProducts,
   shopConfig,
+  initialRefCode,
 }: {
   initialProducts: StorefrontProduct[]
   shopConfig: ShopConfig
+  initialRefCode?: string
 }) {
   const router = useRouter()
   const { currency } = useCurrency()
@@ -156,12 +159,20 @@ export default function StorefrontClient({
   const [customerPhone, setCustomerPhone] = useState('')
   const [deliveryCity, setDeliveryCity] = useState('Dakar')
   const [preferredPayment, setPreferredPayment] = useState(STOREFRONT_PAYMENT_CHOICES[0])
+  const [promoInput, setPromoInput] = useState(initialRefCode || '')
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string
+    discountPercent: number
+  } | null>(null)
+  const [promoFeedback, setPromoFeedback] = useState('')
+  const [cartSessionKey, setCartSessionKey] = useState('')
   const [checkoutMode, setCheckoutMode] = useState<'online' | 'whatsapp' | null>(null)
   const [orderError, setOrderError] = useState('')
   const [lastOrderReceipt, setLastOrderReceipt] = useState<{
     whatsappUrl: string
     paymentUrl: string
     orderNumber: string
+    personalReferralCode?: string | null
   } | null>(null)
 
   useEffect(() => {
@@ -169,6 +180,28 @@ export default function StorefrontClient({
   }, [initialProducts])
 
   useEffect(() => {
+    let sk = localStorage.getItem('maison_bass_cart_session')
+    if (!sk) {
+      sk = `cart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+      localStorage.setItem('maison_bass_cart_session', sk)
+    }
+    setCartSessionKey(sk)
+
+    const savedRef = initialRefCode || localStorage.getItem('maison_bass_ref') || ''
+    if (savedRef) {
+      localStorage.setItem('maison_bass_ref', savedRef)
+      setPromoInput(savedRef)
+      validatePromoCodeAction(savedRef).then((res) => {
+        if (res.valid && res.code) {
+          setAppliedPromo({
+            code: res.code,
+            discountPercent: res.discountPercent ?? 0,
+          })
+          setPromoFeedback(`Code ${res.code} (-${res.discountPercent}%) appliqué automatiquement`)
+        }
+      })
+    }
+
     const savedCart = localStorage.getItem('maison_bass_client_cart')
     if (savedCart) {
       try {
@@ -379,9 +412,54 @@ export default function StorefrontClient({
     return list.slice(0, 3)
   }, [lines, localProducts])
 
-  const total = lines.reduce((sum, l) => sum + l.unitPrice * l.qty, 0)
+  const subtotal = lines.reduce((sum, l) => sum + l.unitPrice * l.qty, 0)
+  const promoDiscount = appliedPromo
+    ? Math.round(subtotal * (appliedPromo.discountPercent / 100))
+    : 0
+  const total = Math.max(0, subtotal - promoDiscount)
   const totalItems = lines.reduce((sum, l) => sum + l.qty, 0)
   const remainingForFreeDelivery = Math.max(0, FREE_DELIVERY_THRESHOLD_MRU - total)
+
+  // Enregistrement silencieux de panier abandonné si le client renseigne son WhatsApp
+  useEffect(() => {
+    const digits = customerPhone.replace(/\D/g, '')
+    if (!cartSessionKey || digits.length < 6 || lines.length === 0) return
+
+    const timer = setTimeout(() => {
+      fetch('/api/abandoned-cart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionKey: cartSessionKey,
+          customerName: customerName.trim() || undefined,
+          customerPhone: customerPhone.trim(),
+          deliveryCity,
+          total,
+          items: lines.map((l) => ({
+            id: l.product.id,
+            name: l.product.name,
+            variant: l.variant ?? null,
+            qty: l.qty,
+          })),
+        }),
+      }).catch(() => {})
+    }, 900)
+
+    return () => clearTimeout(timer)
+  }, [cartSessionKey, customerPhone, customerName, deliveryCity, total, lines])
+
+  async function handleApplyPromo() {
+    setPromoFeedback('')
+    const res = await validatePromoCodeAction(promoInput)
+    if (res.valid && res.code) {
+      setAppliedPromo({ code: res.code, discountPercent: res.discountPercent ?? 0 })
+      localStorage.setItem('maison_bass_ref', res.code)
+      setPromoFeedback(`Code ${res.code} (-${res.discountPercent}%) appliqué !`)
+    } else {
+      setAppliedPromo(null)
+      setPromoFeedback(res.error || 'Code invalide.')
+    }
+  }
 
   const openQuickView = (product: StorefrontProduct) => {
     setQuickViewProduct(product)
@@ -412,6 +490,8 @@ export default function StorefrontClient({
         deliveryCity,
         currency,
         paymentMethod: mode === 'online' ? 'Wave / Bankily' : preferredPayment,
+        affiliateCode: appliedPromo?.code || null,
+        abandonedCartKey: cartSessionKey || null,
         tailoringDetails: hasCustom && hasMeasurements ? measurements : null,
       }
 
@@ -505,7 +585,12 @@ export default function StorefrontClient({
 
       const targetPhone = shopConfig.whatsapp.replace(/\D/g, '') || '221787173264'
       const whatsappUrl = `https://wa.me/${targetPhone}?text=${encodeURIComponent(message)}`
-      setLastOrderReceipt({ whatsappUrl, paymentUrl: paymentPath, orderNumber: orderRef })
+      setLastOrderReceipt({
+        whatsappUrl,
+        paymentUrl: paymentPath,
+        orderNumber: orderRef,
+        personalReferralCode: result.personalReferralCode ?? null,
+      })
       window.open(whatsappUrl, '_blank', 'noopener,noreferrer')
       router.refresh()
     } catch {
@@ -1216,6 +1301,19 @@ export default function StorefrontClient({
               <h3 className="text-lg font-semibold text-foreground">
                 Commande #{lastOrderReceipt.orderNumber} enregistrée !
               </h3>
+              {lastOrderReceipt.personalReferralCode ? (
+                <div className="rounded-xl border border-primary/25 bg-accent/60 p-3 text-xs">
+                  <p className="font-semibold text-primary">
+                    Votre code parrainage personnel :{' '}
+                    <span className="font-mono font-bold">
+                      {lastOrderReceipt.personalReferralCode}
+                    </span>
+                  </p>
+                  <p className="mt-1 text-muted-foreground">
+                    Partagez-le : -10% pour vos proches et +500 MRU d&apos;avoir pour vous !
+                  </p>
+                </div>
+              ) : null}
               <p className="max-w-xs text-sm text-muted-foreground">
                 Vous pouvez payer immédiatement par Wave / Bankily ou confirmer sur WhatsApp.
               </p>
@@ -1432,6 +1530,32 @@ export default function StorefrontClient({
                       </option>
                     ))}
                   </select>
+
+                  <div className="flex gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={promoInput}
+                      onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                      placeholder="Code promo ou parrainage (ex: BASS10)"
+                      className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-2 font-mono text-xs uppercase text-foreground outline-none focus:border-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyPromo}
+                      className="shrink-0 rounded-xl border border-primary bg-primary/10 px-3 py-2 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-foreground"
+                    >
+                      Appliquer
+                    </button>
+                  </div>
+                  {promoFeedback ? (
+                    <p
+                      className={`text-xs font-medium ${
+                        appliedPromo ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'
+                      }`}
+                    >
+                      {promoFeedback}
+                    </p>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -1449,9 +1573,17 @@ export default function StorefrontClient({
               </p>
             ) : null}
 
-            <div className="flex items-center justify-between text-base font-bold">
-              <span className="text-foreground">Total commande</span>
-              <span className="text-lg text-primary">{formatPrice(total, currency)}</span>
+            <div className="space-y-1">
+              {appliedPromo && promoDiscount > 0 ? (
+                <div className="flex items-center justify-between text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  <span>Remise {appliedPromo.code} (-{appliedPromo.discountPercent}%)</span>
+                  <span>-{formatPrice(promoDiscount, currency)}</span>
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between text-base font-bold">
+                <span className="text-foreground">Total commande</span>
+                <span className="text-lg text-primary">{formatPrice(total, currency)}</span>
+              </div>
             </div>
 
             <Button

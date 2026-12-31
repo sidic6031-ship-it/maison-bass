@@ -105,7 +105,7 @@ const INITIAL_PRODUCTS = [
 ]
 
 async function main() {
-  console.log('Initialisation des comptes et données Phase 2...')
+  console.log('Initialisation des comptes et données Phase 3...')
 
   const adminPassword = await bcrypt.hash('admin123', 10)
   const caissePassword = await bcrypt.hash('caisse123', 10)
@@ -157,50 +157,65 @@ async function main() {
   const existingProducts = await prisma.product.findMany()
   if (existingProducts.length === 0) {
     await prisma.product.createMany({
-      data: INITIAL_PRODUCTS.map((p) => ({
-        name: p.name,
-        description: p.description,
-        category: p.category,
-        price: p.price,
-        purchasePrice: p.purchasePrice,
-        stock: p.stock,
-        variants: p.variants ?? undefined,
-        allowCustomTailoring: p.allowCustomTailoring,
-        tailoringSurcharge: p.tailoringSurcharge,
-        bundleDiscountPercent: p.bundleDiscountPercent,
-        image_url: p.image_url,
-        shopId: shop.id,
-      })),
+      data: INITIAL_PRODUCTS.map((p) => {
+        const dakar = Math.ceil(p.stock * 0.6)
+        const nkc = p.stock - dakar
+        return {
+          name: p.name,
+          description: p.description,
+          category: p.category,
+          price: p.price,
+          purchasePrice: p.purchasePrice,
+          stock: p.stock,
+          stockDakar: dakar,
+          stockNouakchott: nkc,
+          stockTransit: 0,
+          variants: p.variants ?? undefined,
+          allowCustomTailoring: p.allowCustomTailoring,
+          tailoringSurcharge: p.tailoringSurcharge,
+          bundleDiscountPercent: p.bundleDiscountPercent,
+          image_url: p.image_url,
+          shopId: shop.id,
+        }
+      }),
     })
   } else {
     for (const existing of existingProducts) {
       const template = INITIAL_PRODUCTS.find((t) => t.name === existing.name)
-      if (!template) continue
-
       const updates: Record<string, unknown> = {}
-      if (!existing.category || existing.category === 'Mode') {
-        updates.category = template.category
-      }
-      if (existing.purchasePrice == null) {
-        updates.purchasePrice = template.purchasePrice
-      }
-      if (existing.variants == null && template.variants && existing.stock > 0) {
-        const templateTotal = template.variants.reduce((sum, v) => sum + v.stock, 0)
-        if (existing.stock === templateTotal) {
-          updates.variants = template.variants
-        } else {
-          const labels = template.variants.map((v) => v.label)
-          const per = Math.floor(existing.stock / labels.length)
-          const rem = existing.stock % labels.length
-          updates.variants = labels.map((label, idx) => ({
-            label,
-            stock: per + (idx < rem ? 1 : 0),
-          }))
+
+      if (template) {
+        if (!existing.category || existing.category === 'Mode') {
+          updates.category = template.category
+        }
+        if (existing.purchasePrice == null) {
+          updates.purchasePrice = template.purchasePrice
+        }
+        if (existing.variants == null && template.variants && existing.stock > 0) {
+          const templateTotal = template.variants.reduce((sum, v) => sum + v.stock, 0)
+          if (existing.stock === templateTotal) {
+            updates.variants = template.variants
+          } else {
+            const labels = template.variants.map((v) => v.label)
+            const per = Math.floor(existing.stock / labels.length)
+            const rem = existing.stock % labels.length
+            updates.variants = labels.map((label, idx) => ({
+              label,
+              stock: per + (idx < rem ? 1 : 0),
+            }))
+          }
+        }
+        if (template.allowCustomTailoring && !existing.allowCustomTailoring) {
+          updates.allowCustomTailoring = true
+          updates.tailoringSurcharge = template.tailoringSurcharge
         }
       }
-      if (template.allowCustomTailoring && !existing.allowCustomTailoring) {
-        updates.allowCustomTailoring = true
-        updates.tailoringSurcharge = template.tailoringSurcharge
+
+      // Répartition multi-entrepôts Dakar / Nouakchott si encore à 0
+      if (existing.stockDakar === 0 && existing.stockNouakchott === 0 && existing.stock > 0) {
+        const dakar = Math.ceil(existing.stock * 0.6)
+        updates.stockDakar = dakar
+        updates.stockNouakchott = existing.stock - dakar
       }
 
       if (Object.keys(updates).length > 0) {
@@ -240,7 +255,23 @@ async function main() {
     })
   }
 
-  console.log('Seed Phase 2 terminé avec succès !')
+  // Code promo / affilié de démonstration si aucun code existant
+  const affiliatesCount = await prisma.affiliateCode.count()
+  if (affiliatesCount === 0) {
+    await prisma.affiliateCode.create({
+      data: {
+        code: 'BASS10',
+        ownerName: 'Maison B.A.S.S. VIP',
+        type: 'INFLUENCER',
+        discountPercent: 10,
+        commissionPercent: 5,
+        referrerRewardMru: 0,
+        isActive: true,
+      },
+    })
+  }
+
+  console.log('Seed Phase 3 terminé avec succès !')
 }
 
 main()

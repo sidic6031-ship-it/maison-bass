@@ -4,6 +4,7 @@ import { AppShell } from '@/components/app-shell'
 import {
   SalesHistoryClient,
   type HistoryOrder,
+  type HistoryRegisterSession,
   type HistorySale,
   type HistorySaleItem,
 } from '@/components/historique/sales-history-client'
@@ -28,23 +29,34 @@ function parseItems(raw: unknown): HistorySaleItem[] {
 }
 
 export default async function HistoryPage() {
-  const [{ data: sales, dbOffline: salesOffline }, { data: orders, dbOffline: ordersOffline }] =
-    await Promise.all([
-      safeDbQuery(
-        () =>
-          prisma.sale.findMany({
-            orderBy: { createdAt: 'desc' },
-          }),
-        []
-      ),
-      safeDbQuery(
-        () =>
-          prisma.order.findMany({
-            orderBy: { createdAt: 'desc' },
-          }),
-        []
-      ),
-    ])
+  const [
+    { data: sales, dbOffline: salesOffline },
+    { data: orders, dbOffline: ordersOffline },
+    { data: sessions, dbOffline: sessionsOffline },
+  ] = await Promise.all([
+    safeDbQuery(
+      () =>
+        prisma.sale.findMany({
+          orderBy: { createdAt: 'desc' },
+        }),
+      []
+    ),
+    safeDbQuery(
+      () =>
+        prisma.order.findMany({
+          orderBy: { createdAt: 'desc' },
+        }),
+      []
+    ),
+    safeDbQuery(
+      () =>
+        prisma.cashRegisterSession.findMany({
+          orderBy: { openedAt: 'desc' },
+          take: 40,
+        }),
+      []
+    ),
+  ])
 
   const formattedSales: HistorySale[] = sales.map((sale) => ({
     id: sale.id,
@@ -54,6 +66,7 @@ export default async function HistoryPage() {
     paymentStatus: sale.paymentStatus || 'PAID',
     paymentMethod: sale.paymentMethod || 'Espèces',
     source: sale.source === 'ONLINE' ? 'En ligne' : 'Caisse',
+    branch: sale.branch || 'Dakar',
     cashierName: sale.cashierName || null,
     items: parseItems(sale.items),
   }))
@@ -64,11 +77,13 @@ export default async function HistoryPage() {
     customerName: order.customerName,
     customerPhone: order.customerPhone,
     deliveryCity: order.deliveryCity,
+    branch: order.branch || 'Dakar',
     currency: order.currency,
     paymentMethod: order.paymentMethod,
     paymentStatus: order.paymentStatus || 'UNPAID',
     paymentReference: order.paymentReference || null,
     amountPaid: order.amountPaid ?? 0,
+    affiliateCode: order.affiliateCode || null,
     tailoringDetails: parseMeasurements(order.tailoringDetails),
     status:
       order.status === 'CONFIRMED' ||
@@ -80,6 +95,25 @@ export default async function HistoryPage() {
     total: order.total,
     items: parseItems(order.items),
     createdAt: order.createdAt.toISOString(),
+  }))
+
+  const formattedSessions: HistoryRegisterSession[] = sessions.map((s) => ({
+    id: s.id,
+    branch: s.branch,
+    openedBy: s.openedBy,
+    closedBy: s.closedBy,
+    openingFloat: s.openingFloat,
+    expectedCash: s.expectedCash,
+    expectedWave: s.expectedWave,
+    expectedOrangeMoney: s.expectedOrangeMoney,
+    expectedBankily: s.expectedBankily,
+    expectedCard: s.expectedCard,
+    countedCash: s.countedCash,
+    cashVariance: s.cashVariance,
+    status: s.status === 'CLOSED' ? 'CLOSED' : 'OPEN',
+    notes: s.notes,
+    openedAt: s.openedAt.toISOString(),
+    closedAt: s.closedAt ? s.closedAt.toISOString() : null,
   }))
 
   const headerActions = (
@@ -110,12 +144,16 @@ export default async function HistoryPage() {
 
   return (
     <AppShell
-      title="Historique & Commandes"
-      subtitle="Ventes encaissées, paiements Wave / Bankily et suivi des commandes en ligne"
+      title="Historique & Clôtures"
+      subtitle="Ventes encaissées, paiements Wave / Bankily, commandes et clôtures de caisse"
       actions={headerActions}
     >
-      {salesOffline || ordersOffline ? <DbOfflineBanner /> : null}
-      <SalesHistoryClient initialSales={formattedSales} initialOrders={formattedOrders} />
+      {salesOffline || ordersOffline || sessionsOffline ? <DbOfflineBanner /> : null}
+      <SalesHistoryClient
+        initialSales={formattedSales}
+        initialOrders={formattedOrders}
+        initialSessions={formattedSessions}
+      />
     </AppShell>
   )
 }

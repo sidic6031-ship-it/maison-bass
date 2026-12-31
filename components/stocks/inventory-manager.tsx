@@ -5,27 +5,37 @@ import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   Boxes,
   CheckCircle2,
   History,
   Minus,
   Package,
+  PackageCheck,
   PackagePlus,
   Plus,
   Search,
+  Send,
   TrendingUp,
   X,
+  XCircle,
 } from 'lucide-react'
 import { adjustProductStockAction } from '@/app/actions/product'
+import {
+  cancelStockTransferAction,
+  createStockTransferAction,
+  receiveStockTransferAction,
+} from '@/app/actions/transfers'
 import { useCurrency } from '@/components/currency-context'
 import { AddProductForm } from '@/components/stocks/dd-product-form'
 import { DeleteProductButton } from '@/components/stocks/delete-product-button'
 import { EditProductButton } from '@/components/stocks/edit-product-button'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { type ProductVariant } from '@/lib/catalog'
+import { type BranchName, type ProductVariant } from '@/lib/catalog'
 import { formatPrice, LOW_STOCK_THRESHOLD } from '@/lib/data'
 
 export interface InventoryProduct {
@@ -36,6 +46,9 @@ export interface InventoryProduct {
   price: number
   purchasePrice: number | null
   stock: number
+  stockDakar: number
+  stockNouakchott: number
+  stockTransit: number
   variants: ProductVariant[]
   isPreorder?: boolean
   preorderEndDate?: string | null
@@ -55,17 +68,34 @@ export interface InventoryMovement {
   createdAt: string
 }
 
+export interface InventoryTransfer {
+  id: string
+  productId: string
+  productName: string
+  fromBranch: string
+  toBranch: string
+  quantity: number
+  status: 'IN_TRANSIT' | 'RECEIVED' | 'CANCELLED'
+  note: string | null
+  createdBy: string | null
+  receivedBy: string | null
+  createdAt: string
+  receivedAt: string | null
+}
+
 type StatusFilter = 'all' | 'healthy' | 'low' | 'out'
 type SortMode = 'recent' | 'stock-asc' | 'stock-desc' | 'price-desc'
-type ViewTab = 'catalog' | 'movements'
+type ViewTab = 'catalog' | 'transfers' | 'movements'
 
 export function InventoryManager({
   initialProducts,
   initialMovements = [],
+  initialTransfers = [],
   isAdmin = false,
 }: {
   initialProducts: InventoryProduct[]
   initialMovements?: InventoryMovement[]
+  initialTransfers?: InventoryTransfer[]
   isAdmin?: boolean
 }) {
   const router = useRouter()
@@ -82,7 +112,23 @@ export function InventoryManager({
   const [selectedVariantByProduct, setSelectedVariantByProduct] = useState<Record<string, string>>(
     {}
   )
-  const [, startTransition] = useTransition()
+
+  // Transferts inter-boutiques
+  const [transferProductId, setTransferProductId] = useState(initialProducts[0]?.id || '')
+  const [fromBranch, setFromBranch] = useState<BranchName>('Dakar')
+  const [transferQty, setTransferQty] = useState('2')
+  const [transferNote, setTransferNote] = useState('')
+  const [transferFeedback, setTransferFeedback] = useState<{
+    type: 'ok' | 'err'
+    text: string
+  } | null>(null)
+
+  const [isPending, startTransition] = useTransition()
+
+  const inTransitCount = useMemo(
+    () => initialTransfers.filter((t) => t.status === 'IN_TRANSIT').length,
+    [initialTransfers]
+  )
 
   const categoryOptions = useMemo(() => {
     const unique = Array.from(new Set(initialProducts.map((p) => p.category))).filter(Boolean)
@@ -92,6 +138,9 @@ export function InventoryManager({
   const stats = useMemo(() => {
     const totalSkus = initialProducts.length
     const totalUnits = initialProducts.reduce((sum, p) => sum + p.stock, 0)
+    const dakarUnits = initialProducts.reduce((sum, p) => sum + p.stockDakar, 0)
+    const nkcUnits = initialProducts.reduce((sum, p) => sum + p.stockNouakchott, 0)
+    const transitUnits = initialProducts.reduce((sum, p) => sum + p.stockTransit, 0)
     const totalValue = initialProducts.reduce((sum, p) => sum + p.price * p.stock, 0)
     const totalPotentialProfit = isAdmin
       ? initialProducts.reduce(
@@ -108,6 +157,9 @@ export function InventoryManager({
     return {
       totalSkus,
       totalUnits,
+      dakarUnits,
+      nkcUnits,
+      transitUnits,
       totalValue,
       totalPotentialProfit,
       outCount,
@@ -169,6 +221,53 @@ export function InventoryManager({
     })
   }
 
+  function handleCreateTransfer(e: React.FormEvent) {
+    e.preventDefault()
+    setTransferFeedback(null)
+    const toBranch: BranchName = fromBranch === 'Dakar' ? 'Nouakchott' : 'Dakar'
+
+    startTransition(async () => {
+      const res = await createStockTransferAction({
+        productId: transferProductId,
+        fromBranch,
+        toBranch,
+        quantity: Number(transferQty),
+        note: transferNote,
+      })
+      if (res.success) {
+        setTransferFeedback({
+          type: 'ok',
+          text: `Transfert ${fromBranch} → ${toBranch} expédié (En transit).`,
+        })
+        setTransferNote('')
+        router.refresh()
+      } else {
+        setTransferFeedback({
+          type: 'err',
+          text: res.error || 'Impossible de créer le transfert.',
+        })
+      }
+    })
+  }
+
+  function handleTransferDecision(id: string, action: 'receive' | 'cancel') {
+    setTransferFeedback(null)
+    startTransition(async () => {
+      const res =
+        action === 'receive'
+          ? await receiveStockTransferAction(id)
+          : await cancelStockTransferAction(id)
+      if (!res.success) {
+        setTransferFeedback({
+          type: 'err',
+          text: res.error || 'Action impossible.',
+        })
+      } else {
+        router.refresh()
+      }
+    })
+  }
+
   const catalogCandidates = useMemo(
     () => initialProducts.map((p) => ({ id: p.id, name: p.name })),
     [initialProducts]
@@ -183,17 +282,19 @@ export function InventoryManager({
 
   return (
     <div className="flex flex-col gap-6">
-      {/* 1. MINI-KPIS INVENTAIRE */}
+      {/* 1. MINI-KPIS MULTI-BOUTIQUES */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="border-border">
           <CardContent className="flex items-center justify-between p-5">
             <div>
-              <p className="text-xs font-medium text-muted-foreground">Références actives</p>
+              <p className="text-xs font-medium text-muted-foreground">Répartition Dakar / NKC</p>
               <p className="mt-1.5 text-2xl font-semibold text-foreground tabular-nums">
-                {stats.totalSkus}
+                {stats.dakarUnits} / {stats.nkcUnits}
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {stats.totalUnits} unité(s) disponibles
+                {stats.transitUnits > 0
+                  ? `${stats.transitUnits} en transit • ${stats.totalUnits} dispo`
+                  : `${stats.totalUnits} unité(s) disponibles`}
               </p>
             </div>
             <div className="flex size-10 items-center justify-center rounded-xl bg-accent text-primary">
@@ -209,6 +310,7 @@ export function InventoryManager({
               <p className="mt-1.5 text-2xl font-semibold text-primary tabular-nums">
                 {formatPrice(stats.totalValue, currency)}
               </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">{stats.totalSkus} référence(s)</p>
             </div>
             <div className="flex size-10 items-center justify-center rounded-xl bg-accent text-primary">
               <Boxes className="size-5" aria-hidden="true" />
@@ -275,12 +377,12 @@ export function InventoryManager({
         </Card>
       </div>
 
-      {/* BASCULE CATALOGUE VS MOUVEMENTS */}
+      {/* BASCULE CATALOGUE / TRANSFERTS / MOUVEMENTS */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label="Vue d'inventaire"
-          className="inline-flex rounded-xl border border-border bg-muted/60 p-1"
+          className="inline-flex flex-wrap rounded-xl border border-border bg-muted/60 p-1"
         >
           <button
             type="button"
@@ -299,6 +401,25 @@ export function InventoryManager({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'transfers'}
+            onClick={() => setActiveTab('transfers')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all sm:text-sm ${
+              activeTab === 'transfers'
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <ArrowLeftRight className="size-4 text-primary" aria-hidden="true" />
+            <span>Transferts Dakar ↔ Nouakchott</span>
+            {inTransitCount > 0 ? (
+              <span className="inline-flex size-5 items-center justify-center rounded-full bg-amber-500 text-[11px] font-bold text-white">
+                {inTransitCount}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'movements'}
             onClick={() => setActiveTab('movements')}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all sm:text-sm ${
@@ -308,12 +429,174 @@ export function InventoryManager({
             }`}
           >
             <History className="size-4 text-primary" aria-hidden="true" />
-            Mouvements récents ({initialMovements.length})
+            Mouvements ({initialMovements.length})
           </button>
         </div>
       </div>
 
-      {activeTab === 'movements' ? (
+      {activeTab === 'transfers' ? (
+        <div className="space-y-6">
+          {/* FORMULAIRE NOUVEAU TRANSFERT */}
+          <Card className="border-border">
+            <CardContent className="p-5">
+              <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
+                <Send className="size-4 text-primary" aria-hidden="true" />
+                Expédier un transfert inter-boutiques
+              </h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Les unités sortent immédiatement de la boutique source vers « En transit » jusqu&apos;à confirmation de réception à destination.
+              </p>
+
+              <form onSubmit={handleCreateTransfer} className="mt-4 grid gap-3 sm:grid-cols-4">
+                <select
+                  value={transferProductId}
+                  onChange={(e) => setTransferProductId(e.target.value)}
+                  className="h-10 rounded-xl border border-input bg-background px-3 text-xs font-medium outline-none focus:border-primary"
+                  required
+                >
+                  {initialProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} (DKR: {p.stockDakar} | NKC: {p.stockNouakchott})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={fromBranch}
+                  onChange={(e) => setFromBranch(e.target.value as BranchName)}
+                  className="h-10 rounded-xl border border-input bg-background px-3 text-xs font-semibold outline-none focus:border-primary"
+                >
+                  <option value="Dakar">De Dakar → Nouakchott</option>
+                  <option value="Nouakchott">De Nouakchott → Dakar</option>
+                </select>
+
+                <Input
+                  type="number"
+                  min="1"
+                  required
+                  value={transferQty}
+                  onChange={(e) => setTransferQty(e.target.value)}
+                  placeholder="Quantité"
+                />
+
+                <div className="flex gap-2">
+                  <Input
+                    value={transferNote}
+                    onChange={(e) => setTransferNote(e.target.value)}
+                    placeholder="Colis / chauffeur (opt.)"
+                  />
+                  <Button type="submit" disabled={isPending} className="shrink-0 rounded-xl">
+                    Expédier
+                  </Button>
+                </div>
+              </form>
+
+              {transferFeedback ? (
+                <p
+                  className={`mt-3 text-xs font-medium ${
+                    transferFeedback.type === 'ok'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-destructive'
+                  }`}
+                >
+                  {transferFeedback.text}
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          {/* HISTORIQUE TRANSFERTS */}
+          <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border bg-muted/60 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                  <tr>
+                    <th className="px-4 py-3.5">Date</th>
+                    <th className="px-4 py-3.5">Article</th>
+                    <th className="px-4 py-3.5">Trajet</th>
+                    <th className="px-4 py-3.5 text-center">Qté</th>
+                    <th className="px-4 py-3.5">Statut</th>
+                    <th className="px-4 py-3.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {initialTransfers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-12 text-center text-muted-foreground">
+                        Aucun transfert inter-boutiques enregistré pour le moment.
+                      </td>
+                    </tr>
+                  ) : (
+                    initialTransfers.map((tr) => (
+                      <tr key={tr.id} className="hover:bg-muted/30">
+                        <td className="px-4 py-3 text-xs text-muted-foreground tabular-nums">
+                          {new Date(tr.createdAt).toLocaleString('fr-FR', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-foreground">{tr.productName}</p>
+                          {tr.note ? (
+                            <p className="text-xs text-muted-foreground">{tr.note}</p>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 text-xs font-semibold text-foreground">
+                          {tr.fromBranch} → {tr.toBranch}
+                        </td>
+                        <td className="px-4 py-3 text-center font-bold tabular-nums">
+                          {tr.quantity}
+                        </td>
+                        <td className="px-4 py-3">
+                          {tr.status === 'IN_TRANSIT' ? (
+                            <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                              En transit
+                            </Badge>
+                          ) : tr.status === 'RECEIVED' ? (
+                            <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                              Réceptionné
+                            </Badge>
+                          ) : (
+                            <Badge variant="destructive">Annulé</Badge>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {tr.status === 'IN_TRANSIT' ? (
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() => handleTransferDecision(tr.id, 'receive')}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                              >
+                                <PackageCheck className="size-3.5" aria-hidden="true" />
+                                Réceptionner
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() => handleTransferDecision(tr.id, 'cancel')}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-destructive/30 px-2.5 text-xs font-semibold text-destructive hover:bg-destructive/10"
+                              >
+                                <XCircle className="size-3.5" aria-hidden="true" />
+                                Annuler
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              {tr.receivedBy || tr.createdBy || 'Traité'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : activeTab === 'movements' ? (
         <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -485,7 +768,7 @@ export function InventoryManager({
                 <thead className="sticky top-0 border-b border-border bg-muted/60 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                   <tr>
                     <th className="w-16 px-4 py-3.5">Aperçu</th>
-                    <th className="px-4 py-3.5">Produit &amp; Variantes</th>
+                    <th className="px-4 py-3.5">Produit &amp; Boutiques</th>
                     <th className="px-4 py-3.5 text-right">Prix vente</th>
                     {isAdmin ? <th className="px-4 py-3.5 text-right">Coût / Marge</th> : null}
                     <th className="px-4 py-3.5">Statut</th>
@@ -561,8 +844,15 @@ export function InventoryManager({
                                 </Badge>
                               ) : null}
                             </div>
-                            <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
-                              {product.description || 'Sans description'}
+                            <p className="mt-0.5 text-[11px] font-medium text-muted-foreground">
+                              Dakar : <strong className="text-foreground">{product.stockDakar}</strong> •
+                              Nouakchott :{' '}
+                              <strong className="text-foreground">{product.stockNouakchott}</strong>
+                              {product.stockTransit > 0 ? (
+                                <span className="ml-1.5 text-amber-600 dark:text-amber-400">
+                                  • Transit : {product.stockTransit}
+                                </span>
+                              ) : null}
                             </p>
                             {product.variants.length > 0 ? (
                               <div className="mt-1.5 flex flex-wrap gap-1">

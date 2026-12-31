@@ -9,7 +9,9 @@ import {
   normalizePhone,
   parseVariants,
   resolveStockWithVariants,
+  splitBranchStock,
   toVariantsJson,
+  type BranchName,
 } from '@/lib/catalog'
 
 type CartItem = {
@@ -22,6 +24,7 @@ type CartItem = {
 
 export interface CheckoutOptions {
   paymentMethod?: string
+  branch?: BranchName
   customerId?: string | null
   customerName?: string
   customerPhone?: string
@@ -64,6 +67,7 @@ export async function checkoutAction(
             typeof paymentMethodOrOptions === 'string' ? paymentMethodOrOptions : 'Espèces',
         }
 
+  const branch: BranchName = opts.branch === 'Nouakchott' ? 'Nouakchott' : 'Dakar'
   const rawMethod = (opts.paymentMethod || 'Espèces').trim()
   const paymentMethod = ALLOWED_METHODS.has(rawMethod) ? rawMethod : 'Espèces'
 
@@ -73,7 +77,8 @@ export async function checkoutAction(
   if (opts.isCreditSale && !opts.customerId && cleanPhone.length < 6) {
     return {
       success: false,
-      error: 'Pour une vente à crédit / tranches, veuillez sélectionner un client ou saisir son numéro WhatsApp.',
+      error:
+        'Pour une vente à crédit / tranches, veuillez sélectionner un client ou saisir son numéro WhatsApp.',
     }
   }
 
@@ -112,9 +117,15 @@ export async function checkoutAction(
           throw new Error(`Produit introuvable : ${item.name}`)
         }
 
+        const branches = splitBranchStock(
+          product.stock,
+          product.stockDakar,
+          product.stockNouakchott
+        )
+        const branchAvailable = branch === 'Nouakchott' ? branches.nouakchott : branches.dakar
         const currentVariants = parseVariants(product.variants)
         let nextVariants = currentVariants
-        let nextStock = product.stock - item.quantity
+        let nextTotalStock = product.stock - item.quantity
 
         if (currentVariants.length > 0) {
           nextVariants = applyVariantDelta(
@@ -123,11 +134,30 @@ export async function checkoutAction(
             -item.quantity,
             product.name
           )
-          nextStock = resolveStockWithVariants(nextStock, nextVariants)
+          nextTotalStock = resolveStockWithVariants(nextTotalStock, nextVariants)
         } else if (product.stock < item.quantity) {
           throw new Error(
             `Stock insuffisant pour ${product.name} (${product.stock} disponible(s)).`
           )
+        }
+
+        // Décrémente prioritairement la boutique de la caisse, puis l'autre si ajustement
+        let nextDakar = branches.dakar
+        let nextNkc = branches.nouakchott
+        if (branch === 'Nouakchott') {
+          const deductNkc = Math.min(branches.nouakchott, item.quantity)
+          nextNkc = Math.max(0, branches.nouakchott - deductNkc)
+          const overflow = item.quantity - deductNkc
+          if (overflow > 0 && branchAvailable >= 0) {
+            nextDakar = Math.max(0, branches.dakar - overflow)
+          }
+        } else {
+          const deductDkr = Math.min(branches.dakar, item.quantity)
+          nextDakar = Math.max(0, branches.dakar - deductDkr)
+          const overflow = item.quantity - deductDkr
+          if (overflow > 0) {
+            nextNkc = Math.max(0, branches.nouakchott - overflow)
+          }
         }
 
         computedTotal += product.price * item.quantity
@@ -155,13 +185,14 @@ export async function checkoutAction(
         await tx.product.update({
           where: { id: product.id },
           data: {
-            stock: nextStock,
+            stock: Math.max(0, nextTotalStock),
+            stockDakar: nextDakar,
+            stockNouakchott: nextNkc,
             ...(currentVariants.length > 0 ? { variants: toVariantsJson(nextVariants) } : {}),
           },
         })
       }
 
-      // Résolution ou création du client CRM
       let resolvedCustomerId: string | null = opts.customerId || null
       if (!resolvedCustomerId && cleanPhone.length >= 6) {
         const customer = await tx.customer.upsert({
@@ -172,6 +203,7 @@ export async function checkoutAction(
           create: {
             phone: cleanPhone,
             name: cleanName || `Client ${cleanPhone.slice(-4)}`,
+            city: branch,
           },
         })
         resolvedCustomerId = customer.id
@@ -197,6 +229,7 @@ export async function checkoutAction(
             dueDateObj && !Number.isNaN(dueDateObj.getTime()) ? dueDateObj : null,
           paymentMethod,
           source: 'POS',
+          branch,
           cashierName,
           customerId: resolvedCustomerId,
           items: verifiedItems,
@@ -233,7 +266,9 @@ export async function checkoutAction(
         data: pendingMovements.map((m) => ({
           type: 'OUT',
           quantity: m.quantity,
-          reason: `Vente caisse #${shortId} (${paymentMethod}${paymentStatus !== 'PAID' ? ' • Crédit' : ''})${m.variant ? ` • ${m.variant}` : ''}`,
+          reason: `Vente caisse ${branch} #${shortId} (${paymentMethod}${
+            paymentStatus !== 'PAID' ? ' • Crédit' : ''
+          })${m.variant ? ` • ${m.variant}` : ''}`,
           productId: m.productId,
         })),
       })
@@ -255,6 +290,7 @@ export async function checkoutAction(
       amountPaid: saleRecord.amountPaid ?? saleRecord.total,
       paymentStatus: saleRecord.paymentStatus,
       paymentMethod: saleRecord.paymentMethod,
+      branch: saleRecord.branch,
     }
   } catch (error: any) {
     console.error("Erreur lors de l'encaissement:", error)

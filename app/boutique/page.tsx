@@ -11,7 +11,13 @@ export const metadata = {
     'Parcourez le catalogue en ligne Maison B.A.S.S. : bazin riche sur-mesure, maillots de sport, robes, chaussures et accessoires. Paiement Wave, Bankily ou WhatsApp.',
 }
 
-export default async function BoutiquePage() {
+export default async function BoutiquePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ ref?: string }>
+}) {
+  const { ref } = await searchParams
+
   const [{ data: dbProducts }, { data: shop }] = await Promise.all([
     safeDbQuery(
       () =>
@@ -47,5 +53,11 @@ export default async function BoutiquePage() {
     defaultCurrency: shop?.currency === 'MRU' ? 'MRU' : 'FCFA',
   }
 
-  return <StorefrontClient initialProducts={formattedProducts} shopConfig={shopConfig} />
+  return (
+    <StorefrontClient
+      initialProducts={formattedProducts}
+      shopConfig={shopConfig}
+      initialRefCode={ref ? ref.trim().toUpperCase() : undefined}
+    />
+  )
 }

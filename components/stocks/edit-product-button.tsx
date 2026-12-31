@@ -19,6 +19,8 @@ type Product = {
   price: number
   purchasePrice?: number | null
   stock: number
+  stockDakar?: number
+  stockNouakchott?: number
   variants?: ProductVariant[]
   isPreorder?: boolean
   preorderEndDate?: string | null
@@ -280,6 +282,41 @@ export function EditProductButton({
               </div>
 
               <VariantEditor variants={variants} onChange={setVariants} />
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={`edit-dkr-${product.id}`}
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Stock Dakar
+                  </label>
+                  <input
+                    id={`edit-dkr-${product.id}`}
+                    name="stockDakar"
+                    type="number"
+                    min="0"
+                    defaultValue={product.stockDakar ?? product.stock}
+                    className="h-9 rounded-xl border border-input bg-background px-3 text-xs font-semibold text-foreground outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={`edit-nkc-${product.id}`}
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Stock Nouakchott
+                  </label>
+                  <input
+                    id={`edit-nkc-${product.id}`}
+                    name="stockNouakchott"
+                    type="number"
+                    min="0"
+                    defaultValue={product.stockNouakchott ?? 0}
+                    className="h-9 rounded-xl border border-input bg-background px-3 text-xs font-semibold text-foreground outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
 
               {/* OPTIONS PHASE 2 */}
               <div className="grid gap-3 rounded-xl border border-border bg-muted/30 p-3.5 text-xs sm:grid-cols-2">

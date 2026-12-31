@@ -10,6 +10,7 @@ import {
   LogOut,
   History,
   Users,
+  Megaphone,
 } from 'lucide-react'
 import { logoutAction } from '@/app/actions/auth' // Import de ton action de déconnexion
 
@@ -18,6 +19,7 @@ const navItems = [
   { href: '/caisse', label: 'Caisse', icon: ShoppingCart },
   { href: '/stocks', label: 'Inventaire', icon: Package },
   { href: '/clients', label: 'Clients & Crédits', icon: Users },
+  { href: '/marketing', label: 'Marketing & Relances', icon: Megaphone },
   { href: '/historique', label: 'Historique', icon: History },
 ]
 

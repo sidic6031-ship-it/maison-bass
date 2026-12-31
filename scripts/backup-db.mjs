@@ -5,13 +5,30 @@ import { PrismaClient } from '@prisma/client'
 const prisma = new PrismaClient()
 
 async function runBackup() {
-  const [shops, products, movements, sales, orders, customers, payments, users] = await Promise.all([
+  const [
+    shops,
+    products,
+    movements,
+    transfers,
+    sales,
+    orders,
+    customers,
+    affiliates,
+    registerSessions,
+    abandonedCarts,
+    payments,
+    users,
+  ] = await Promise.all([
     prisma.shop.findMany(),
     prisma.product.findMany(),
     prisma.movement.findMany(),
+    prisma.stockTransfer.findMany(),
     prisma.sale.findMany(),
     prisma.order.findMany(),
     prisma.customer.findMany(),
+    prisma.affiliateCode.findMany(),
+    prisma.cashRegisterSession.findMany(),
+    prisma.abandonedCart.findMany(),
     prisma.paymentTransaction.findMany(),
     prisma.user.findMany({
       select: { id: true, email: true, name: true, role: true, createdAt: true, updatedAt: true },
@@ -29,13 +46,30 @@ async function runBackup() {
       shops: shops.length,
       products: products.length,
       movements: movements.length,
+      transfers: transfers.length,
       sales: sales.length,
       orders: orders.length,
       customers: customers.length,
+      affiliates: affiliates.length,
+      registerSessions: registerSessions.length,
+      abandonedCarts: abandonedCarts.length,
       payments: payments.length,
       users: users.length,
     },
-    data: { shops, products, movements, sales, orders, customers, payments, users },
+    data: {
+      shops,
+      products,
+      movements,
+      transfers,
+      sales,
+      orders,
+      customers,
+      affiliates,
+      registerSessions,
+      abandonedCarts,
+      payments,
+      users,
+    },
   }
 
   await writeFile(filePath, JSON.stringify(payload, null, 2), 'utf8')
